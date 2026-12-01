@@ -179,6 +179,11 @@ export class VoiceSessionController {
 
       if (!this.transition('REQUEST_RECEIVED')) return
 
+      if (result.ok && result.comando === 'parar') {
+        this.interrupt()
+        return
+      }
+
       const response = result.ok
         ? await waitForAbort(
             this.dependencies.executeCommand(result.comando, controller.signal),
@@ -205,7 +210,11 @@ export class VoiceSessionController {
   private handleOperationError(error: unknown, controller: AbortController): void {
     if (!this.isCurrent(controller)) return
 
-    this.dependencies.onError?.(error)
+    try {
+      this.dependencies.onError?.(error)
+    } catch {
+      // Um callback externo não deve impedir a recuperação da sessão.
+    }
     this.transition('FAILURE')
     this.transition('RECOVERY_SUCCEEDED')
     if (this.activeController === controller) this.activeController = null
@@ -224,8 +233,14 @@ export class VoiceSessionController {
 
     try {
       this.dependencies.cancelListening?.()
-    } finally {
+    } catch (error) {
+      this.dependencies.onError?.(error)
+    }
+
+    try {
       this.dependencies.cancelSpeech?.()
+    } catch (error) {
+      this.dependencies.onError?.(error)
     }
   }
 
