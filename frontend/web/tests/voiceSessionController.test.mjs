@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import {
-  VoiceSessionController,
-  type VoiceRecognitionResult,
-  type VoiceSessionDependencies,
-} from '../src/services/voice/voiceSessionController.ts'
+import { VoiceSessionController } from '../src/services/voice/voiceSessionController.ts'
 
 const semFala: VoiceRecognitionResult = { ok: false, motivo: 'nao_ouvi' }
 
