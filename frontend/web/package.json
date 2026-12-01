@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "test": "node --test tests/voiceMachine.test.mjs",
+    "test": "node --test tests/voiceMachine.test.mjs tests/voiceSessionController.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
