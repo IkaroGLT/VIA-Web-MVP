@@ -160,6 +160,30 @@ test('encerrar cancela operações pendentes e mantém o estado terminal', async
 
   assert.equal(controller.getState(), 'CLOSED')
   assert.equal(controller.close(), false)
-  assert.equal(controller.resume(), undefined)
+  await controller.resume()
+  assert.equal(controller.getState(), 'CLOSED')
   assert.equal(cancelamentosDeFala, 1)
+})
+
+test('o comando parar interrompe a sessão sem executar uma ação nem falar resposta', async () => {
+  let executou = false
+  const falas: string[] = []
+  const controller = new VoiceSessionController(criarDependencias({
+    speak: async (text) => {
+      falas.push(text)
+      return { terminou: true }
+    },
+    listen: async () => ({ ok: true, comando: 'parar', ouvido: 'parar' }),
+    executeCommand: async () => {
+      executou = true
+      return 'Não deveria executar.'
+    },
+  }))
+
+  controller.initialize()
+  await controller.activate()
+
+  assert.equal(controller.getState(), 'INTERRUPTED')
+  assert.equal(executou, false)
+  assert.deepEqual(falas, ['Estou ouvindo.'])
 })
