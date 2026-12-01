@@ -3,11 +3,11 @@ import test from 'node:test'
 
 import { VoiceSessionController } from '../src/services/voice/voiceSessionController.ts'
 
-const semFala: VoiceRecognitionResult = { ok: false, motivo: 'nao_ouvi' }
+const semFala = { ok: false, motivo: 'nao_ouvi' }
 
 function criarDependencias(
-  overrides: Partial<VoiceSessionDependencies> = {},
-): VoiceSessionDependencies {
+  overrides = {},
+) {
   return {
     activationPrompt: 'Estou ouvindo.',
     speak: async () => ({ terminou: true }),
@@ -27,9 +27,9 @@ test('inicializa e permanece em espera até uma ativação', () => {
 })
 
 test('ativa, executa comandos, fala a resposta e retorna à espera após silêncio', async () => {
-  const falas: string[] = []
-  const comandos: string[] = []
-  const resultados: VoiceRecognitionResult[] = [
+  const falas = []
+  const comandos = []
+  const resultados = [
     { ok: true, comando: 'ajuda', ouvido: 'ajuda' },
     semFala,
   ]
@@ -84,11 +84,11 @@ test('não inicia reconhecimento enquanto a síntese está falando', async () =>
 })
 
 test('interrompe uma escuta pendente e permite retomar', async () => {
-  let sinalDaPrimeiraEscuta: AbortSignal | null = null
+  let sinalDaPrimeiraEscuta = null
   let quantidadeEscutas = 0
   let cancelamentos = 0
-  let iniciouEscuta!: () => void
-  const escutaIniciada = new Promise<void>((resolve) => { iniciouEscuta = resolve })
+  let iniciouEscuta
+  const escutaIniciada = new Promise((resolve) => { iniciouEscuta = resolve })
 
   const controller = new VoiceSessionController(criarDependencias({
     listen: (signal) => {
@@ -96,7 +96,7 @@ test('interrompe uma escuta pendente e permite retomar', async () => {
       if (quantidadeEscutas === 1) {
         sinalDaPrimeiraEscuta = signal
         iniciouEscuta()
-        return new Promise<VoiceRecognitionResult>(() => {})
+        return new Promise(() => {})
       }
       return Promise.resolve(semFala)
     },
@@ -135,14 +135,14 @@ test('falhas na execução passam pela recuperação e retornam à espera', asyn
 })
 
 test('encerrar cancela operações pendentes e mantém o estado terminal', async () => {
-  let iniciouEscuta!: () => void
-  const escutaIniciada = new Promise<void>((resolve) => { iniciouEscuta = resolve })
+  let iniciouEscuta
+  const escutaIniciada = new Promise((resolve) => { iniciouEscuta = resolve })
   let cancelamentosDeFala = 0
 
   const controller = new VoiceSessionController(criarDependencias({
     listen: async () => {
       iniciouEscuta()
-      return new Promise<VoiceRecognitionResult>(() => {})
+      return new Promise(() => {})
     },
     cancelSpeech: () => { cancelamentosDeFala += 1 },
   }))
@@ -163,7 +163,7 @@ test('encerrar cancela operações pendentes e mantém o estado terminal', async
 
 test('o comando parar interrompe a sessão sem executar uma ação nem falar resposta', async () => {
   let executou = false
-  const falas: string[] = []
+  const falas = []
   const controller = new VoiceSessionController(criarDependencias({
     speak: async (text) => {
       falas.push(text)
