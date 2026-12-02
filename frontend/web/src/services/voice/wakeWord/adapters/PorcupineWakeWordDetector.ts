@@ -1,3 +1,4 @@
+
 import type {
   WakeWordDetection,
   WakeWordDetector,
@@ -36,7 +37,9 @@ export interface PorcupineRuntime {
     onDetection: (label: string) => void,
     onError: (error: unknown) => void,
   ): Promise<PorcupineHandle>
+
   subscribe(handle: PorcupineHandle): Promise<void>
+
   unsubscribe(handle: PorcupineHandle): Promise<void>
 }
 
@@ -51,15 +54,25 @@ export class PorcupineWakeWordDetector implements WakeWordDetector {
   private listening = false
   private disposed = false
   private initializing: Promise<void> | null = null
+
+  private readonly runtime: PorcupineRuntime
+  private readonly config: PorcupineWakeWordDetectorConfig
+
   private readonly detectionListeners = new Set<
     (detection: WakeWordDetection) => void
   >()
-  private readonly errorListeners = new Set<(error: WakeWordError) => void>()
+
+  private readonly errorListeners = new Set<
+    (error: WakeWordError) => void
+  >()
 
   constructor(
-    private readonly runtime: PorcupineRuntime,
-    private readonly config: PorcupineWakeWordDetectorConfig,
-  ) {}
+    runtime: PorcupineRuntime,
+    config: PorcupineWakeWordDetectorConfig,
+  ) {
+    this.runtime = runtime
+    this.config = config
+  }
 
   async start(): Promise<void> {
     if (this.disposed) {
@@ -84,10 +97,18 @@ export class PorcupineWakeWordDetector implements WakeWordDetector {
 
     try {
       await this.runtime.subscribe(this.handle)
+
+      if (this.disposed) {
+        await this.runtime.unsubscribe(this.handle)
+        return
+      }
+
       this.listening = true
     } catch (cause) {
       const error = this.toWakeWordError(cause, 'microphone_denied')
+
       this.emitError(error)
+
       throw cause
     }
   }
@@ -102,7 +123,9 @@ export class PorcupineWakeWordDetector implements WakeWordDetector {
       await this.runtime.unsubscribe(this.handle)
     } catch (cause) {
       const error = this.toWakeWordError(cause, 'processing_failed')
+
       this.emitError(error)
+
       throw cause
     }
   }
@@ -111,28 +134,45 @@ export class PorcupineWakeWordDetector implements WakeWordDetector {
     if (this.disposed) return
 
     this.disposed = true
+
     const handle = this.handle
+
     this.handle = null
     this.listening = false
 
-    if (!handle) return
+    if (!handle) {
+      // Aguarda uma eventual inicialização em andamento.
+      await this.initializing?.catch(() => undefined)
 
-    try {
-      await this.runtime.unsubscribe(handle).catch(() => undefined)
-      await handle.release()
-    } finally {
-      await handle.terminate()
+      const initializedHandle = this.handle
+      this.handle = null
+
+      if (initializedHandle) {
+        await this.releaseHandle(initializedHandle)
+      }
+
+      return
     }
+
+    await this.releaseHandle(handle)
   }
 
-  onDetection(listener: (detection: WakeWordDetection) => void): () => void {
+  onDetection(
+    listener: (detection: WakeWordDetection) => void,
+  ): () => void {
     this.detectionListeners.add(listener)
-    return () => this.detectionListeners.delete(listener)
+
+    return () => {
+      this.detectionListeners.delete(listener)
+    }
   }
 
   onError(listener: (error: WakeWordError) => void): () => void {
     this.errorListeners.add(listener)
-    return () => this.errorListeners.delete(listener)
+
+    return () => {
+      this.errorListeners.delete(listener)
+    }
   }
 
   private async initialize(): Promise<void> {
@@ -159,8 +199,7 @@ export class PorcupineWakeWordDetector implements WakeWordDetector {
       )
 
       if (this.disposed) {
-        await handle.release()
-        await handle.terminate()
+        await this.releaseHandle(handle)
         return
       }
 
@@ -170,8 +209,19 @@ export class PorcupineWakeWordDetector implements WakeWordDetector {
         cause,
         'initialization_failed',
       )
+
       this.emitError(error)
+
       throw cause
+    }
+  }
+
+  private async releaseHandle(handle: PorcupineHandle): Promise<void> {
+    try {
+      await this.runtime.unsubscribe(handle).catch(() => undefined)
+      await handle.release()
+    } finally {
+      await handle.terminate()
     }
   }
 
@@ -185,6 +235,7 @@ export class PorcupineWakeWordDetector implements WakeWordDetector {
         : 'Ocorreu um erro no detector de palavra de ativação.'
 
     const normalizedMessage = message.toLowerCase()
+
     const code: WakeWordError['code'] =
       normalizedMessage.includes('permission') ||
       normalizedMessage.includes('denied')
@@ -193,7 +244,11 @@ export class PorcupineWakeWordDetector implements WakeWordDetector {
           ? 'not_supported'
           : fallback
 
-    return { code, message, cause }
+    return {
+      code,
+      message,
+      cause,
+    }
   }
 
   private emitError(error: WakeWordError): void {

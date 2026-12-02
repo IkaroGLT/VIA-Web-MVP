@@ -1,7 +1,7 @@
+
 import type { VoiceSessionController } from '../voiceSessionController.ts'
 import type {
   WakeWordCoordinatorSnapshot,
-  WakeWordDetection,
   WakeWordDetector,
   WakeWordError,
 } from './wakeWordTypes.ts'
@@ -20,15 +20,17 @@ export class WakeWordSessionCoordinator {
   private disposed = false
   private status: WakeWordCoordinatorSnapshot['status'] = 'stopped'
   private error: WakeWordError | undefined
+
+  private readonly options: WakeWordSessionCoordinatorOptions
   private readonly unsubscribeDetection: () => void
   private readonly unsubscribeError: () => void
 
-  constructor(private readonly options: WakeWordSessionCoordinatorOptions) {
-    this.unsubscribeDetection = options.detector.onDetection(
-      (detection) => {
-        void this.handleDetection(detection)
-      },
-    )
+  constructor(options: WakeWordSessionCoordinatorOptions) {
+    this.options = options
+
+    this.unsubscribeDetection = options.detector.onDetection(() => {
+      void this.handleDetection()
+    })
 
     this.unsubscribeError = options.detector.onError((error) => {
       this.handleDetectorError(error)
@@ -67,7 +69,7 @@ export class WakeWordSessionCoordinator {
     try {
       await this.options.detector.start()
 
-      if (this.active) {
+      if (this.active && !this.disposed) {
         this.setStatus('waiting_for_wake_word')
       }
     } catch (cause) {
@@ -96,16 +98,17 @@ export class WakeWordSessionCoordinator {
     if (this.disposed) return
 
     await this.stop()
+
     this.disposed = true
     this.unsubscribeDetection()
     this.unsubscribeError()
+
     await this.options.detector.dispose()
+
     this.setStatus('disposed')
   }
 
-  private async handleDetection(
-    _detection: WakeWordDetection,
-  ): Promise<void> {
+  private async handleDetection(): Promise<void> {
     if (
       !this.active ||
       this.disposed ||
@@ -122,11 +125,11 @@ export class WakeWordSessionCoordinator {
       // O detector libera o microfone antes de a VIA começar a falar/escutar.
       await this.options.detector.stop()
 
-      if (!this.active) return
+      if (!this.active || this.disposed) return
 
       await this.options.feedback.playActivation()
 
-      if (!this.active) return
+      if (!this.active || this.disposed) return
 
       this.setStatus('conversation')
       await this.options.controller.activate()
@@ -135,9 +138,10 @@ export class WakeWordSessionCoordinator {
 
       if (this.options.controller.getState() === 'STANDBY') {
         this.setStatus('starting')
+
         await this.options.detector.start()
 
-        if (this.active) {
+        if (this.active && !this.disposed) {
           this.setStatus('waiting_for_wake_word')
         }
       } else {
@@ -146,8 +150,10 @@ export class WakeWordSessionCoordinator {
         this.active = false
       }
     } catch (cause) {
-      this.active = false
-      this.setStatus('error', this.normalizeError(cause))
+      if (!this.disposed) {
+        this.active = false
+        this.setStatus('error', this.normalizeError(cause))
+      }
     } finally {
       this.handlingDetection = false
     }
@@ -177,7 +183,10 @@ export class WakeWordSessionCoordinator {
     error?: WakeWordError,
   ): void {
     this.status = status
-    if (error) this.error = error
+
+    if (error) {
+      this.error = error
+    }
 
     try {
       this.options.onChange?.(this.getSnapshot())
