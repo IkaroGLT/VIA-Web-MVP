@@ -1,0 +1,188 @@
+import type { VoiceSessionController } from '../voiceSessionController.ts'
+import type {
+  WakeWordCoordinatorSnapshot,
+  WakeWordDetection,
+  WakeWordDetector,
+  WakeWordError,
+} from './wakeWordTypes.ts'
+import type { WakeWordFeedback } from './WakeWordFeedback.ts'
+
+export interface WakeWordSessionCoordinatorOptions {
+  detector: WakeWordDetector
+  controller: VoiceSessionController
+  feedback: WakeWordFeedback
+  onChange?: (snapshot: WakeWordCoordinatorSnapshot) => void
+}
+
+export class WakeWordSessionCoordinator {
+  private active = false
+  private handlingDetection = false
+  private disposed = false
+  private status: WakeWordCoordinatorSnapshot['status'] = 'stopped'
+  private error: WakeWordError | undefined
+  private readonly unsubscribeDetection: () => void
+  private readonly unsubscribeError: () => void
+
+  constructor(private readonly options: WakeWordSessionCoordinatorOptions) {
+    this.unsubscribeDetection = options.detector.onDetection(
+      (detection) => {
+        void this.handleDetection(detection)
+      },
+    )
+
+    this.unsubscribeError = options.detector.onError((error) => {
+      this.handleDetectorError(error)
+    })
+  }
+
+  getSnapshot(): WakeWordCoordinatorSnapshot {
+    return {
+      status: this.status,
+      voiceState: this.options.controller.getState(),
+      ...(this.error ? { error: this.error } : {}),
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.disposed) {
+      throw new Error('O coordenador de voz já foi encerrado.')
+    }
+
+    if (this.active) return
+
+    const voiceState = this.options.controller.getState()
+
+    if (voiceState === 'INITIALIZING') {
+      this.options.controller.initialize()
+    } else if (voiceState !== 'STANDBY') {
+      throw new Error(
+        'A sessão VIA-12 precisa estar em espera para ativar a palavra-chave.',
+      )
+    }
+
+    this.active = true
+    this.error = undefined
+    this.setStatus('starting')
+
+    try {
+      await this.options.detector.start()
+
+      if (this.active) {
+        this.setStatus('waiting_for_wake_word')
+      }
+    } catch (cause) {
+      this.active = false
+      this.setStatus('error', this.normalizeError(cause))
+      throw cause
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (this.disposed || (!this.active && this.status === 'stopped')) {
+      return
+    }
+
+    this.active = false
+
+    if (this.options.controller.getState() !== 'STANDBY') {
+      this.options.controller.interrupt()
+    }
+
+    this.setStatus('stopped')
+    await this.options.detector.stop()
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return
+
+    await this.stop()
+    this.disposed = true
+    this.unsubscribeDetection()
+    this.unsubscribeError()
+    await this.options.detector.dispose()
+    this.setStatus('disposed')
+  }
+
+  private async handleDetection(
+    _detection: WakeWordDetection,
+  ): Promise<void> {
+    if (
+      !this.active ||
+      this.disposed ||
+      this.handlingDetection ||
+      this.options.controller.getState() !== 'STANDBY'
+    ) {
+      return
+    }
+
+    this.handlingDetection = true
+    this.setStatus('activating')
+
+    try {
+      // O detector libera o microfone antes de a VIA começar a falar/escutar.
+      await this.options.detector.stop()
+
+      if (!this.active) return
+
+      await this.options.feedback.playActivation()
+
+      if (!this.active) return
+
+      this.setStatus('conversation')
+      await this.options.controller.activate()
+
+      if (!this.active || this.disposed) return
+
+      if (this.options.controller.getState() === 'STANDBY') {
+        this.setStatus('starting')
+        await this.options.detector.start()
+
+        if (this.active) {
+          this.setStatus('waiting_for_wake_word')
+        }
+      } else {
+        // Uma sessão interrompida não deve reabrir o microfone automaticamente.
+        this.setStatus('stopped')
+        this.active = false
+      }
+    } catch (cause) {
+      this.active = false
+      this.setStatus('error', this.normalizeError(cause))
+    } finally {
+      this.handlingDetection = false
+    }
+  }
+
+  private handleDetectorError(error: WakeWordError): void {
+    if (this.disposed) return
+
+    this.active = false
+    this.error = error
+    this.setStatus('error', error)
+  }
+
+  private normalizeError(cause: unknown): WakeWordError {
+    return {
+      code: 'unknown',
+      message:
+        cause instanceof Error
+          ? cause.message
+          : 'Não foi possível iniciar o modo de ativação por voz.',
+      cause,
+    }
+  }
+
+  private setStatus(
+    status: WakeWordCoordinatorSnapshot['status'],
+    error?: WakeWordError,
+  ): void {
+    this.status = status
+    if (error) this.error = error
+
+    try {
+      this.options.onChange?.(this.getSnapshot())
+    } catch {
+      // A interface não deve interromper o ciclo de vida do áudio.
+    }
+  }
+}
