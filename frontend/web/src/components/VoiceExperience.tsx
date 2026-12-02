@@ -113,6 +113,11 @@ function speakWithBrowser(text: string, signal: AbortSignal) {
       return
     }
 
+    const cancel = () => {
+      window.speechSynthesis.cancel()
+      resolve({ terminou: false })
+    }
+
     const utterance = new SpeechSynthesisUtterance(text)
     utterance.lang = 'pt-BR'
     utterance.onend = () => {
@@ -121,11 +126,6 @@ function speakWithBrowser(text: string, signal: AbortSignal) {
     }
     utterance.onerror = () => {
       signal.removeEventListener('abort', cancel)
-      resolve({ terminou: false })
-    }
-
-    const cancel = () => {
-      window.speechSynthesis.cancel()
       resolve({ terminou: false })
     }
 
@@ -200,6 +200,11 @@ export default function VoiceExperience() {
           return 'Não consegui reconhecer sua fala. Você pode tentar novamente.'
         },
         cancelSpeech: () => window.speechSynthesis?.cancel(),
+        onStateChange: (voiceState) => {
+          if (!disposed) {
+            setSnapshot((current) => ({ ...current, voiceState }))
+          }
+        },
       })
 
       const coordinator = new WakeWordSessionCoordinator({
