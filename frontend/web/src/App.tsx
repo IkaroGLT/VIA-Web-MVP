@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 
 import CameraCapture from './components/CameraCapture'
+import VoiceExperience from './components/VoiceExperience'
 import { ouvirComando, type Comando, type ResultadoComando } from './services/comandos'
 import { descreverEFalar, obterUltimaDescricao, type OrigemPedido } from './services/fluxo'
 import { AJUDA, COMANDOS, NADA_PARA_REPETIR } from './services/mensagens'
@@ -167,6 +168,8 @@ function App() {
             <span><span aria-hidden="true">⌁</span> Mais autonomia</span>
           </div>
         </section>
+
+        <VoiceExperience />
 
         <section
           className="workspace"
