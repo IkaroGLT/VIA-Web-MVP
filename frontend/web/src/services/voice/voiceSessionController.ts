@@ -1,53 +1,78 @@
+
 /**
  * Controlador da sessão de voz do VIA (VIA-12).
  *
- * Coordena estados, reconhecimento, processamento e síntese sem depender
- * de React ou diretamente das APIs do navegador. Os serviços concretos são
- * fornecidos por injeção de dependências e devem respeitar o AbortSignal.
+ * Gerencia escuta, processamento genérico, síntese, interrupção e recuperação.
+ * Não conhece comandos fixos, React, APIs do navegador ou provedor de IA.
  */
 
 import {
   transitionVoiceState,
   type VoiceEvent,
   type VoiceState,
-} from './voiceMachine'
+} from './voiceMachine.ts'
 
-export type VoiceCommand = 'descrever' | 'repetir' | 'ajuda' | 'parar'
+export interface VoiceInput {
+  transcript: string
+}
+
+export type VoiceRecognitionFailureReason =
+  | 'no_speech'
+  | 'microphone_denied'
+  | 'not_supported'
+  | 'recognition_error'
 
 export type VoiceRecognitionResult =
-  | { ok: true; comando: VoiceCommand; ouvido: string }
-  | {
-      ok: false
-      motivo:
-        | 'sem_suporte'
-        | 'microfone_negado'
-        | 'nao_ouvi'
-        | 'nao_entendi'
-        | 'erro'
-      ouvido?: string
-    }
+  | { ok: true; input: VoiceInput }
+  | { ok: false; reason: VoiceRecognitionFailureReason }
 
 export interface VoiceSpeechResult {
   terminou: boolean
   motivo?: string
 }
 
+export interface VoiceTurnResult {
+  response: string
+}
+
 export interface VoiceSessionDependencies {
   /** Reproduz uma frase e resolve quando terminar ou falhar. */
   speak: (text: string, signal: AbortSignal) => Promise<VoiceSpeechResult>
-  /** Escuta uma única solicitação e pode ser cancelada pelo AbortSignal. */
+
+  /** Escuta uma solicitação e devolve sua transcrição. */
   listen: (signal: AbortSignal) => Promise<VoiceRecognitionResult>
-  /** Executa um comando e devolve a resposta que deverá ser falada. */
-  executeCommand: (command: VoiceCommand, signal: AbortSignal) => Promise<string>
+
+  /** Encaminha a linguagem natural para o agente. */
+  processRequest: (
+    input: VoiceInput,
+    signal: AbortSignal,
+  ) => Promise<VoiceTurnResult>
+
   activationPrompt: string
-  /** Converte falhas de reconhecimento em mensagens acessíveis por voz. */
-  recognitionFailureMessage: (result: Extract<VoiceRecognitionResult, { ok: false }>) => string
-  /** Cancela recursos reais do navegador, se o serviço precisar de cancelamento explícito. */
+
+  /** Pergunta feita uma única vez após o primeiro período de silêncio. */
+  followUpPrompt?: string
+
+  recognitionFailureMessage?: (
+    result: Extract<VoiceRecognitionResult, { ok: false }>,
+  ) => string
+
   cancelListening?: () => void
   cancelSpeech?: () => void
-  onStateChange?: (state: VoiceState, previousState: VoiceState, event: VoiceEvent) => void
+
+  onStateChange?: (
+    state: VoiceState,
+    previousState: VoiceState,
+    event: VoiceEvent,
+  ) => void
+
   onError?: (error: unknown) => void
 }
+
+const DEFAULT_FOLLOW_UP_PROMPT = 'Você ainda precisa de ajuda?'
+
+/** Quantidade máxima de tentativas consecutivas após erro de reconhecimento. */
+const MAX_RECOGNITION_ERROR_ATTEMPTS = 2
 
 class VoiceOperationAbortedError extends Error {
   constructor() {
@@ -56,24 +81,34 @@ class VoiceOperationAbortedError extends Error {
   }
 }
 
-/** Aguarda também operações cujos adaptadores ainda não tenham concluído o cancelamento. */
-function waitForAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new VoiceOperationAbortedError())
+/**
+ * Aguarda uma operação mesmo que o adaptador não finalize imediatamente
+ * após receber o AbortSignal.
+ */
+function waitForAbort<T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(new VoiceOperationAbortedError())
+  }
 
   return new Promise<T>((resolve, reject) => {
     const cleanup = () => signal.removeEventListener('abort', handleAbort)
+
     const handleAbort = () => {
       cleanup()
       reject(new VoiceOperationAbortedError())
     }
 
     signal.addEventListener('abort', handleAbort, { once: true })
+
     operation.then(
       (value) => {
         cleanup()
         resolve(value)
       },
-      (error: unknown) => {
+      (error) => {
         cleanup()
         reject(error)
       },
@@ -84,52 +119,64 @@ function waitForAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T>
 export class VoiceSessionController {
   private state: VoiceState = 'INITIALIZING'
   private activeController: AbortController | null = null
+  private readonly dependencies: VoiceSessionDependencies
 
-  constructor(private readonly dependencies: VoiceSessionDependencies) {}
+  constructor(dependencies: VoiceSessionDependencies) {
+    this.dependencies = dependencies
+  }
 
   getState(): VoiceState {
     return this.state
   }
 
-  /** Conclui a preparação lógica e deixa a sessão pronta para ativação. */
   initialize(): boolean {
     return this.transition('INITIALIZATION_SUCCEEDED')
   }
 
-  /**
-   * Inicia uma interação manual. A detecção da palavra de ativação pertence
-   * à VIA-11 e chamará este mesmo ponto de entrada quando for integrada.
-   */
   async activate(): Promise<void> {
     if (this.state !== 'STANDBY' || this.activeController) return
-
-    if (!this.transition('ACTIVATION_REQUESTED')) return
 
     const controller = new AbortController()
     this.activeController = controller
 
+    if (!this.transition('ACTIVATION_REQUESTED')) {
+      this.activeController = null
+      return
+    }
+
     try {
       const prompt = await waitForAbort(
-        this.dependencies.speak(this.dependencies.activationPrompt, controller.signal),
+        this.dependencies.speak(
+          this.dependencies.activationPrompt,
+          controller.signal,
+        ),
         controller.signal,
       )
+
       if (!this.isCurrent(controller)) return
-      if (!prompt.terminou) throw new Error('Não foi possível confirmar a ativação por voz.')
+
+      if (!prompt.terminou) {
+        throw new Error('Não foi possível confirmar a ativação por voz.')
+      }
 
       if (!this.transition('ACTIVATION_CONFIRMED')) return
+
       await this.listenLoop(controller)
     } catch (error) {
       this.handleOperationError(error, controller)
     } finally {
-      if (this.activeController === controller && this.state === 'STANDBY') {
+      if (
+        this.activeController === controller &&
+        this.getState() === 'STANDBY'
+      ) {
         this.activeController = null
       }
     }
   }
 
-  /** Retoma a escuta após uma interrupção explícita. */
   async resume(): Promise<void> {
-    if (this.state !== 'INTERRUPTED' || this.activeController) return
+    if (this.getState() !== 'INTERRUPTED' || this.activeController) return
+
     if (!this.transition('RESUME_LISTENING')) return
 
     const controller = new AbortController()
@@ -140,15 +187,21 @@ export class VoiceSessionController {
     } catch (error) {
       this.handleOperationError(error, controller)
     } finally {
-      if (this.activeController === controller && this.state === 'STANDBY') {
+      if (
+        this.activeController === controller &&
+        this.getState() === 'STANDBY'
+      ) {
         this.activeController = null
       }
     }
   }
 
-  /** Interrompe a operação atual sem encerrar definitivamente a sessão. */
   interrupt(): boolean {
-    if (this.state === 'CLOSED' || this.state === 'STANDBY' || this.state === 'INTERRUPTED') {
+    if (
+      this.getState() === 'CLOSED' ||
+      this.getState() === 'STANDBY' ||
+      this.getState() === 'INTERRUPTED'
+    ) {
       return false
     }
 
@@ -156,43 +209,122 @@ export class VoiceSessionController {
     return this.transition('INTERRUPT')
   }
 
-  /** Encerra a sessão e impede que operações antigas alterem seu estado. */
   close(): boolean {
-    if (this.state === 'CLOSED') return false
+    if (this.getState() === 'CLOSED') return false
 
     this.cancelCurrentOperations()
     return this.transition('CLOSE_SESSION')
   }
 
   private async listenLoop(controller: AbortController): Promise<void> {
-    while (this.isCurrent(controller) && this.state === 'LISTENING') {
+    let followUpAsked = false
+    let recognitionErrorAttempts = 0
+
+    while (
+      this.isCurrent(controller) &&
+      this.getState() === 'LISTENING'
+    ) {
       const result = await waitForAbort(
         this.dependencies.listen(controller.signal),
         controller.signal,
       )
+
       if (!this.isCurrent(controller)) return
 
-      if (!result.ok && result.motivo === 'nao_ouvi') {
-        this.transition('SILENCE_TIMEOUT')
-        return
+      if (!result.ok && result.reason === 'no_speech') {
+        if (followUpAsked) {
+          this.transition('SILENCE_TIMEOUT')
+          return
+        }
+
+        followUpAsked = true
+
+        if (!this.transition('FOLLOW_UP_REQUIRED')) return
+
+        const followUpSpeech = await waitForAbort(
+          this.dependencies.speak(
+            this.dependencies.followUpPrompt ??
+              DEFAULT_FOLLOW_UP_PROMPT,
+            controller.signal,
+          ),
+          controller.signal,
+        )
+
+        if (!this.isCurrent(controller)) return
+
+        if (!followUpSpeech.terminou) {
+          throw new Error(
+            'Não foi possível reproduzir a pergunta de acompanhamento.',
+          )
+        }
+
+        if (!this.transition('SPEECH_FINISHED')) return
+
+        continue
       }
 
       if (!this.transition('REQUEST_RECEIVED')) return
 
-      if (result.ok && result.comando === 'parar') {
-        this.interrupt()
-        return
+      let response: string
+      let shouldReturnToStandby = false
+
+      if (result.ok) {
+        const transcript = result.input.transcript.trim()
+
+        if (!transcript) {
+          throw new Error(
+            'O reconhecimento retornou uma transcrição vazia.',
+          )
+        }
+
+        followUpAsked = false
+        recognitionErrorAttempts = 0
+
+        const turn = await waitForAbort(
+          this.dependencies.processRequest(
+            { transcript },
+            controller.signal,
+          ),
+          controller.signal,
+        )
+
+        response = turn.response
+      } else {
+        response =
+          this.dependencies.recognitionFailureMessage?.(result) ??
+          this.defaultRecognitionFailureMessage(result)
+
+        switch (result.reason) {
+          case 'microphone_denied':
+          case 'not_supported':
+            // Não adianta repetir uma operação sem permissão ou suporte.
+            shouldReturnToStandby = true
+            break
+
+          case 'recognition_error':
+            recognitionErrorAttempts += 1
+
+            if (
+              recognitionErrorAttempts >=
+              MAX_RECOGNITION_ERROR_ATTEMPTS
+            ) {
+              shouldReturnToStandby = true
+            }
+            break
+
+          case 'no_speech':
+            // O silêncio é tratado antes de REQUEST_RECEIVED.
+            break
+        }
       }
 
-      const response = result.ok
-        ? await waitForAbort(
-            this.dependencies.executeCommand(result.comando, controller.signal),
-            controller.signal,
-          )
-        : this.dependencies.recognitionFailureMessage(result)
-
       if (!this.isCurrent(controller)) return
-      if (!response.trim()) throw new Error('O comando não produziu uma resposta para o usuário.')
+
+      if (!response.trim()) {
+        throw new Error(
+          'O processamento não produziu uma resposta para o usuário.',
+        )
+      }
 
       if (!this.transition('RESPONSE_READY')) return
 
@@ -200,56 +332,109 @@ export class VoiceSessionController {
         this.dependencies.speak(response, controller.signal),
         controller.signal,
       )
+
       if (!this.isCurrent(controller)) return
-      if (!speech.terminou) throw new Error('A resposta por voz não foi concluída.')
+
+      if (!speech.terminou) {
+        throw new Error('A resposta por voz não foi concluída.')
+      }
 
       if (!this.transition('SPEECH_FINISHED')) return
+
+      if (shouldReturnToStandby) {
+        this.transition('RETURN_TO_STANDBY')
+        return
+      }
     }
   }
 
-  private handleOperationError(error: unknown, controller: AbortController): void {
+  private defaultRecognitionFailureMessage(
+    result: Extract<VoiceRecognitionResult, { ok: false }>,
+  ): string {
+    switch (result.reason) {
+      case 'microphone_denied':
+        return 'Não consegui acessar o microfone. Verifique a permissão do navegador.'
+
+      case 'not_supported':
+        return 'O reconhecimento de voz não está disponível neste navegador.'
+
+      case 'recognition_error':
+        return 'Ocorreu um problema ao reconhecer sua fala. Pode tentar novamente?'
+
+      case 'no_speech':
+        return 'Não ouvi uma solicitação.'
+    }
+  }
+
+  private handleOperationError(
+    error: unknown,
+    controller: AbortController,
+  ): void {
     if (!this.isCurrent(controller)) return
 
-    try {
-      this.dependencies.onError?.(error)
-    } catch {
-      // Um callback externo não deve impedir a recuperação da sessão.
-    }
+    this.reportError(error)
+
     this.transition('FAILURE')
     this.transition('RECOVERY_SUCCEEDED')
-    if (this.activeController === controller) this.activeController = null
+
+    if (this.activeController === controller) {
+      this.activeController = null
+    }
   }
 
   private isCurrent(controller: AbortController): boolean {
-    return this.activeController === controller &&
+    return (
+      this.activeController === controller &&
       !controller.signal.aborted &&
-      this.state !== 'CLOSED' &&
-      this.state !== 'INTERRUPTED'
+      this.getState() !== 'CLOSED' &&
+      this.getState() !== 'INTERRUPTED'
+    )
   }
 
   private cancelCurrentOperations(): void {
-    this.activeController?.abort()
+    const controller = this.activeController
+
     this.activeController = null
+    controller?.abort()
 
     try {
       this.dependencies.cancelListening?.()
     } catch (error) {
-      this.dependencies.onError?.(error)
+      this.reportError(error)
     }
 
     try {
       this.dependencies.cancelSpeech?.()
     } catch (error) {
+      this.reportError(error)
+    }
+  }
+
+  private reportError(error: unknown): void {
+    try {
       this.dependencies.onError?.(error)
+    } catch {
+      // Um callback externo não deve impedir o cancelamento ou a recuperação.
     }
   }
 
   private transition(event: VoiceEvent): boolean {
     const result = transitionVoiceState(this.state, event)
+
     if (!result.accepted) return false
 
     this.state = result.state
-    this.dependencies.onStateChange?.(result.state, result.previousState, event)
+
+    try {
+      this.dependencies.onStateChange?.(
+        result.state,
+        result.previousState,
+        event,
+      )
+    } catch (error) {
+      this.reportError(error)
+    }
+
     return true
   }
 }

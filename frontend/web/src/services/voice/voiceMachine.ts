@@ -1,9 +1,9 @@
+
 /**
  * Máquina de estados da sessão de voz do VIA (VIA-12).
  *
- * Este módulo é intencionalmente independente de React e das APIs do navegador.
- * Ele apenas valida transições; efeitos como microfone, síntese de voz e câmera
- * continuam sendo responsabilidade dos serviços que serão conectados depois.
+ * Este módulo valida transições e permanece independente de React e das APIs
+ * do navegador. Os efeitos concretos são responsabilidade dos adaptadores.
  */
 
 export const VOICE_STATES = [
@@ -30,6 +30,7 @@ export const VOICE_EVENTS = [
   'TOOL_COMPLETED',
   'RESPONSE_READY',
   'SPEECH_FINISHED',
+  'FOLLOW_UP_REQUIRED',
   'SILENCE_TIMEOUT',
   'INTERRUPT',
   'RESUME_LISTENING',
@@ -49,7 +50,10 @@ export interface VoiceTransition {
   event: VoiceEvent
 }
 
-type TransitionTable = Record<VoiceState, Partial<Record<VoiceEvent, VoiceState>>>
+type TransitionTable = Record<
+  VoiceState,
+  Partial<Record<VoiceEvent, VoiceState>>
+>
 
 const TRANSITIONS: TransitionTable = {
   INITIALIZING: {
@@ -57,23 +61,29 @@ const TRANSITIONS: TransitionTable = {
     FAILURE: 'RECOVERING',
     CLOSE_SESSION: 'CLOSED',
   },
+
   STANDBY: {
     ACTIVATION_REQUESTED: 'ACTIVATING',
     CLOSE_SESSION: 'CLOSED',
   },
+
   ACTIVATING: {
     ACTIVATION_CONFIRMED: 'LISTENING',
     INTERRUPT: 'INTERRUPTED',
     FAILURE: 'RECOVERING',
     CLOSE_SESSION: 'CLOSED',
   },
+
   LISTENING: {
     REQUEST_RECEIVED: 'PROCESSING',
+    FOLLOW_UP_REQUIRED: 'SPEAKING',
     SILENCE_TIMEOUT: 'STANDBY',
+    RETURN_TO_STANDBY: 'STANDBY',
     INTERRUPT: 'INTERRUPTED',
     FAILURE: 'RECOVERING',
     CLOSE_SESSION: 'CLOSED',
   },
+
   PROCESSING: {
     TOOL_REQUIRED: 'EXECUTING_TOOL',
     RESPONSE_READY: 'SPEAKING',
@@ -81,6 +91,7 @@ const TRANSITIONS: TransitionTable = {
     FAILURE: 'RECOVERING',
     CLOSE_SESSION: 'CLOSED',
   },
+
   EXECUTING_TOOL: {
     TOOL_COMPLETED: 'PROCESSING',
     RESPONSE_READY: 'SPEAKING',
@@ -88,28 +99,31 @@ const TRANSITIONS: TransitionTable = {
     FAILURE: 'RECOVERING',
     CLOSE_SESSION: 'CLOSED',
   },
+
   SPEAKING: {
     SPEECH_FINISHED: 'LISTENING',
     INTERRUPT: 'INTERRUPTED',
     FAILURE: 'RECOVERING',
     CLOSE_SESSION: 'CLOSED',
   },
+
   INTERRUPTED: {
     RESUME_LISTENING: 'LISTENING',
     RETURN_TO_STANDBY: 'STANDBY',
     CLOSE_SESSION: 'CLOSED',
   },
+
   RECOVERING: {
     RECOVERY_SUCCEEDED: 'STANDBY',
     RETRY: 'INITIALIZING',
     CLOSE_SESSION: 'CLOSED',
   },
+
   CLOSED: {},
 }
 
 /**
- * Tenta aplicar um evento à sessão.
- * Eventos não permitidos são rejeitados sem alterar o estado atual.
+ * Aplica um evento ou o rejeita sem alterar o estado atual.
  */
 export function transitionVoiceState(
   currentState: VoiceState,
@@ -134,12 +148,18 @@ export function transitionVoiceState(
   }
 }
 
-/** Lista os eventos que podem ser aplicados ao estado atual. */
-export function getAllowedVoiceEvents(currentState: VoiceState): VoiceEvent[] {
+/**
+ * Lista os eventos permitidos no estado informado.
+ */
+export function getAllowedVoiceEvents(
+  currentState: VoiceState,
+): VoiceEvent[] {
   return Object.keys(TRANSITIONS[currentState]) as VoiceEvent[]
 }
 
-/** Estado terminal: depois de CLOSED, nenhum evento pode reabrir a sessão. */
+/**
+ * CLOSED é terminal: nenhum evento pode reabrir a sessão.
+ */
 export function isVoiceSessionClosed(state: VoiceState): boolean {
   return state === 'CLOSED'
 }
