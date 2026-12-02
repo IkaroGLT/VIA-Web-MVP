@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { VoiceSessionController } from './services/voice/voiceSessionController'
-import type { VoiceState } from './services/voice/voiceMachine'
-import { createPorcupineWakeWordDetector } from './services/voice/wakeWord/createPorcupineWakeWordDetector'
-import { WakeWordSessionCoordinator } from './services/voice/wakeWord/WakeWordSessionCoordinator'
-import type { WakeWordCoordinatorSnapshot } from './services/voice/wakeWord/wakeWordTypes'
+import { VoiceSessionController } from '../services/voice/voiceSessionController'
+import type { VoiceState } from '../services/voice/voiceMachine'
+import { createPorcupineWakeWordDetector } from '../services/voice/wakeWord/createPorcupineWakeWordDetector'
+import { WakeWordSessionCoordinator } from '../services/voice/wakeWord/WakeWordSessionCoordinator'
+import type { WakeWordCoordinatorSnapshot } from '../services/voice/wakeWord/wakeWordTypes'
 
 type RecognitionAlternative = { transcript: string }
 type RecognitionResult = ArrayLike<RecognitionAlternative>
