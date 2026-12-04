@@ -1,3 +1,4 @@
+
 import { useEffect, useRef, useState } from 'react'
 
 import { VoiceSessionController } from '../services/voice/voiceSessionController'
@@ -217,7 +218,6 @@ export default function VoiceExperience() {
       })
 
       coordinatorRef.current = coordinator
-      setSnapshot(coordinator.getSnapshot())
 
       return () => {
         disposed = true
@@ -225,11 +225,14 @@ export default function VoiceExperience() {
         void coordinator.dispose()
       }
     } catch (error) {
-      setSetupError(
+      const message =
         error instanceof Error
           ? error.message
-          : 'Não foi possível preparar o modo de ativação por voz.',
-      )
+          : 'Não foi possível preparar o modo de ativação por voz.'
+
+      queueMicrotask(() => {
+        if (!disposed) setSetupError(message)
+      })
     }
   }, [])
 
