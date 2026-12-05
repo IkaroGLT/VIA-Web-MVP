@@ -1,8 +1,16 @@
-
 {
   "functions": {
     "api/describe.ts": {
       "maxDuration": 40
+    },
+    "api/agent/index.ts": {
+      "maxDuration": 40
+    },
+    "api/agent/tool-result.ts": {
+      "maxDuration": 60
+    },
+    "api/agent/end.ts": {
+      "maxDuration": 10
     }
   }
 }
