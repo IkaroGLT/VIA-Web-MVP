@@ -160,6 +160,14 @@ class RedisSessionStore implements SessionStore {
   }
 }
 
+/**
+ * Cria uma instância do armazenamento Redis.
+ * Exportada para permitir testes de integração com o Redis real.
+ */
+export function createRedisSessionStore(redis: Redis): SessionStore {
+  return new RedisSessionStore(redis)
+}
+
 /** Usado apenas em desenvolvimento local, sem Redis configurado. */
 export class MemorySessionStore implements SessionStore {
   private readonly sessions = new Map<
