@@ -25,37 +25,38 @@ export function getHeader(
   return value
 }
 
+
 export function applyCors(
   req: VercelRequest,
   res: VercelResponse,
 ): boolean {
   const origin = getHeader(req, 'origin')
-  const allowedOrigin = process.env.FRONTEND_ORIGIN?.trim()
 
-  if (origin && (!allowedOrigin || origin !== allowedOrigin)) {
+  const allowedOrigins = (
+    process.env.FRONTEND_ORIGINS ??
+    process.env.FRONTEND_ORIGIN ??
+    ''
+  )
+    .split(',')
+    .map((value) => value.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+
+  if (origin && !allowedOrigins.includes(origin)) {
     return false
   }
 
-  if (origin && allowedOrigin) {
-    res.setHeader('Access-Control-Allow-Origin', allowedOrigin)
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin)
   }
 
   res.setHeader('Vary', 'Origin')
-
-  res.setHeader(
-    'Access-Control-Allow-Methods',
-    'POST, OPTIONS',
-  )
-
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'Content-Type',
-  )
-
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
   res.setHeader('Access-Control-Max-Age', '600')
 
   return true
 }
+
 
 export function parseRequestBody(body: unknown): unknown {
   if (typeof body === 'string' || Buffer.isBuffer(body)) {
