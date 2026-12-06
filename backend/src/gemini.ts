@@ -51,7 +51,7 @@ export class GeminiServiceError extends Error {
 
 let cachedClient: GoogleGenAI | null = null
 
-function getGeminiClient(): GoogleGenAI {
+export function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim()
 
   if (!apiKey) {
@@ -90,13 +90,61 @@ function getProviderStatus(error: unknown): number | undefined {
   return undefined
 }
 
+export function getGeminiModel(): string {
+  return process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL
+}
+
+/**
+ * Converte qualquer falha do SDK em GeminiServiceError,
+ * registrando o erro original apenas no log do servidor.
+ */
+export function toGeminiServiceError(
+  error: unknown,
+): GeminiServiceError {
+  if (error instanceof GeminiServiceError) {
+    return error
+  }
+
+  const status = getProviderStatus(error)
+
+  const errorName =
+    error instanceof Error ? error.name.toLowerCase() : ''
+
+  const errorMessage =
+    error instanceof Error
+      ? error.message.slice(0, 1500)
+      : String(error).slice(0, 1500)
+
+  const errorDetails =
+    typeof error === 'object' && error !== null
+      ? JSON.stringify(error, Object.getOwnPropertyNames(error)).slice(0, 3000)
+      : String(error).slice(0, 3000)
+
+  console.error('[VIA] Erro original do Gemini:', {
+    name: errorName,
+    status: status ?? null,
+    message: errorMessage,
+    details: errorDetails,
+  })
+
+  if (
+    status === 408 ||
+    status === 504 ||
+    errorName.includes('timeout') ||
+    errorName.includes('abort')
+  ) {
+    return new GeminiServiceError('timeout')
+  }
+
+  return new GeminiServiceError('unavailable')
+}
+
 export async function generateImageDescription(
   image: Buffer,
 ): Promise<string> {
   const client = getGeminiClient()
 
-  const model =
-    process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL
+  const model = getGeminiModel()
 
   try {
     const interaction = await client.interactions.create({
@@ -126,41 +174,6 @@ export async function generateImageDescription(
 
     return description.slice(0, 1000)
   } catch (error) {
-      if (error instanceof GeminiServiceError) {
-        throw error
-      }
-
-      const status = getProviderStatus(error)
-
-      const errorName =
-        error instanceof Error ? error.name.toLowerCase() : ''
-
-      const errorMessage =
-        error instanceof Error
-          ? error.message.slice(0, 1500)
-          : String(error).slice(0, 1500)
-
-      const errorDetails =
-        typeof error === 'object' && error !== null
-          ? JSON.stringify(error, Object.getOwnPropertyNames(error)).slice(0, 3000)
-          : String(error).slice(0, 3000)
-
-      console.error('[VIA] Erro original do Gemini:', {
-        name: errorName,
-        status: status ?? null,
-        message: errorMessage,
-        details: errorDetails,
-      })
-
-      if (
-        status === 408 ||
-        status === 504 ||
-        errorName.includes('timeout') ||
-        errorName.includes('abort')
-      ) {
-        throw new GeminiServiceError('timeout')
-      }
-
-      throw new GeminiServiceError('unavailable')
-    }
+    throw toGeminiServiceError(error)
   }
+}

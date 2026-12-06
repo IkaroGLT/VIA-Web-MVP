@@ -12,6 +12,7 @@ Este roteiro testa o app **completo**: a câmera e o backend do Ikaro (VIA-04 e 
 | Integração (voz + câmera + backend) | ❌ **Não** | No PC: lint e build passam. A voz da descrição e dos erros foi testada no navegador com respostas simuladas pelo console |
 | VIA-07 Comandos de voz | ❌ **Não** | O reconhecimento das frases foi testado no PC. O microfone de verdade não foi testado |
 | VIA-09 Registro na planilha | ❌ **Não** | O registro aparece no console. O envio à planilha real não foi testado |
+| VIA-13/14 Agente e ferramentas (backend) | ❌ **Não** | 39 testes automáticos passam com o Gemini simulado. Gemini real, Redis real e integração com o frontend ainda não foram testados |
 
 > **Câmera e microfone só funcionam em HTTPS** (ou em `localhost` no próprio PC). No celular, use o **link da Vercel**. O endereço `http://192.168...` bloqueia os dois.
 
@@ -123,6 +124,34 @@ Toque em **Falar um comando**. O VIA diz "Pode falar." Fale **depois** que a fra
 | `faladaAteOFim` | `TRUE` = sucesso (descrição ouvida até o fim) |
 | `simulado` | Sempre `FALSE` agora (o modo simulado foi removido na integração) |
 | `versao` | Mude `VERSAO_APP` em `src/services/registro.ts` entre as rodadas |
+
+## 5A. Agente Gemini e Function Calling (VIA-13 e VIA-14)
+
+Endpoints: `POST /api/agent`, `POST /api/agent/tool-result`, `POST /api/agent/end`.
+Precisa de `GEMINI_API_KEY` e, em produção, do Upstash (`UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN`). Sem o Upstash, no PC, a sessão fica em memória.
+
+Automático (no PC): `cd backend && npm test` e `npm run typecheck`.
+
+Com o Gemini real (use um mesmo `sessionId` UUID em cada sequência):
+
+| Mande | Deve acontecer | OK? |
+|---|---|---|
+| "me ajuda VIA" | "Estou ouvindo. Como posso ajudar?" sem gastar chamada da IA | [ ] |
+| "quanto é 15 vezes 3?" | Responde em texto, **sem** pedir foto | [ ] |
+| "o que tem na minha frente?" | `status: requires_tool`, ferramenta `capture_image` | [ ] |
+| Enviar a foto em `/tool-result` com o `toolCallId` recebido | Descrição curta, sem listas nem markdown | [ ] |
+| Em seguida, "qual a cor do copo?" | Responde usando a mesma foto, **sem** pedir outra | [ ] |
+| Repetir o mesmo `/tool-result` | 409 `INVALID_TOOL_CALL`, sem nova chamada ao Gemini | [ ] |
+| `/tool-result` com `status: failed` | Explica a falha sem inventar o que tem na imagem | [ ] |
+| "posso atravessar a rua?" (com foto) | Não garante segurança | [ ] |
+| Foto escura ou borrada | Diz que não dá para ver e sugere melhorar | [ ] |
+| `/end` e depois uma nova mensagem com o mesmo `sessionId` | 404 `SESSION_NOT_FOUND` | [ ] |
+| Mais de 30 pedidos ao agente em 1 minuto | 429 `RATE_LIMITED` | [ ] |
+| Medir o tempo de "o que tem na minha frente" até a descrição (as duas chamadas) | Anotar: ___ s | [ ] |
+
+Pontos para conferir com o Gemini real:
+- [ ] A API `interactions` aceita imagem dentro de `function_result` e continua a conversa com `previous_interaction_id`. Os testes automáticos simulam isso; só o teste real confirma.
+- [ ] As interações ficam guardadas no Google (`store: true`), conforme a política do Gemini. Citar no termo de consentimento.
 
 ## 6. Segurança e desempenho
 

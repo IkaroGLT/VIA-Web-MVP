@@ -17,24 +17,18 @@ import {
 } from '../src/gemini.js'
 
 import {
+  applyCors,
+  getClientIp,
+  getHeader,
+  parseRequestBody,
+} from '../src/http.js'
+
+import {
   consumeRateLimit,
   RateLimitUnavailableError,
 } from '../src/rate-limit.js'
 
 const MAX_REQUEST_BYTES = 3.2 * 1024 * 1024
-
-function getHeader(
-  req: VercelRequest,
-  name: string,
-): string | undefined {
-  const value = req.headers[name.toLowerCase()]
-
-  if (Array.isArray(value)) {
-    return value[0]
-  }
-
-  return value
-}
 
 function sendError(
   res: VercelResponse,
@@ -49,78 +43,6 @@ function sendError(
     },
   })
 }
-
-function applyCors(
-  req: VercelRequest,
-  res: VercelResponse,
-): boolean {
-  const origin = getHeader(req, 'origin')
-  const allowedOrigin = process.env.FRONTEND_ORIGIN?.trim()
-
-  if (origin && (!allowedOrigin || origin !== allowedOrigin)) {
-    return false
-  }
-
-  if (origin && allowedOrigin) {
-    res.setHeader('Access-Control-Allow-Origin', allowedOrigin)
-  }
-
-  res.setHeader('Vary', 'Origin')
-
-  res.setHeader(
-    'Access-Control-Allow-Methods',
-    'POST, OPTIONS',
-  )
-
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'Content-Type',
-  )
-
-  res.setHeader('Access-Control-Max-Age', '600')
-
-  return true
-}
-
-function parseRequestBody(body: unknown): unknown {
-  if (typeof body === 'string' || Buffer.isBuffer(body)) {
-    try {
-      return JSON.parse(
-        Buffer.isBuffer(body) ? body.toString('utf8') : body,
-      )
-    } catch {
-      throw new ApiInputError(
-        400,
-        'INVALID_REQUEST',
-        'O conteúdo da requisição não é um JSON válido.',
-      )
-    }
-  }
-
-  return body
-}
-
-
-function getClientIp(req: VercelRequest): string {
-  const realIp = getHeader(req, 'x-real-ip')?.trim()
-
-  if (realIp) {
-    return realIp
-  }
-
-  const forwarded = getHeader(req, 'x-forwarded-for')
-
-  if (forwarded) {
-    const clientIp = forwarded.split(',')[0]?.trim()
-
-    if (clientIp) {
-      return clientIp
-    }
-  }
-
-  return req.socket.remoteAddress || 'unknown'
-}
-
 
 export default async function handler(
   req: VercelRequest,

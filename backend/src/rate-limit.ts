@@ -4,8 +4,18 @@ import { createHash } from 'node:crypto'
 import { Ratelimit } from '@upstash/ratelimit'
 import { Redis } from '@upstash/redis'
 
-const REQUEST_LIMIT = 10
 const WINDOW_MS = 60_000
+
+/**
+ * Cada escopo tem seu próprio limite por minuto e por IP.
+ * O agente recebe mais margem porque uma conversa com foto usa duas chamadas.
+ */
+const SCOPE_LIMITS = {
+  describe: 10,
+  agent: 30,
+} as const
+
+export type RateLimitScope = keyof typeof SCOPE_LIMITS
 
 const memoryStore = new Map<
   string,
@@ -15,7 +25,7 @@ const memoryStore = new Map<
   }
 >()
 
-let distributedLimiter: Ratelimit | null = null
+const distributedLimiters = new Map<RateLimitScope, Ratelimit>()
 
 export class RateLimitUnavailableError extends Error {
   constructor() {
@@ -24,7 +34,9 @@ export class RateLimitUnavailableError extends Error {
   }
 }
 
-function getDistributedLimiter(): Ratelimit | null {
+function getDistributedLimiter(
+  scope: RateLimitScope,
+): Ratelimit | null {
   const url = process.env.UPSTASH_REDIS_REST_URL?.trim()
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
 
@@ -33,22 +45,26 @@ function getDistributedLimiter(): Ratelimit | null {
     process.env.VERCEL_ENV === 'preview'
 
   if (url && token) {
-    if (!distributedLimiter) {
-      distributedLimiter = new Ratelimit({
+    let limiter = distributedLimiters.get(scope)
+
+    if (!limiter) {
+      limiter = new Ratelimit({
         redis: new Redis({
           url,
           token,
         }),
         limiter: Ratelimit.slidingWindow(
-          REQUEST_LIMIT,
+          SCOPE_LIMITS[scope],
           '1 m',
         ),
-        prefix: 'via:describe',
+        prefix: `via:${scope}`,
         analytics: false,
       })
+
+      distributedLimiters.set(scope, limiter)
     }
 
-    return distributedLimiter
+    return limiter
   }
 
   if (url || token || isDeployed) {
@@ -64,16 +80,23 @@ function getDistributedLimiter(): Ratelimit | null {
   return null
 }
 
-export async function consumeRateLimit(clientIp: string) {
-  const identifier = createHash('sha256')
+export async function consumeRateLimit(
+  clientIp: string,
+  scope: RateLimitScope = 'describe',
+) {
+  const requestLimit = SCOPE_LIMITS[scope]
+
+  const hashedIp = createHash('sha256')
     .update(clientIp)
     .digest('hex')
 
-  const limiter = getDistributedLimiter()
+  const identifier = `${scope}:${hashedIp}`
+
+  const limiter = getDistributedLimiter(scope)
 
   if (limiter) {
     try {
-      const result = await limiter.limit(identifier)
+      const result = await limiter.limit(hashedIp)
 
       return {
         allowed: result.success,
@@ -117,7 +140,7 @@ export async function consumeRateLimit(clientIp: string) {
     }
   }
 
-  if (current.count >= REQUEST_LIMIT) {
+  if (current.count >= requestLimit) {
     return {
       allowed: false,
       retryAfterSeconds: Math.max(
