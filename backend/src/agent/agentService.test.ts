@@ -12,7 +12,10 @@ import {
 } from './agentService.js'
 
 import { AgentError } from './agentTypes.js'
-import { MemorySessionStore } from './sessionStore.js'
+import {
+  MAX_CONTEXT_TURNS,
+  MemorySessionStore,
+} from './sessionStore.js'
 import { ApiInputError } from '../image-validation.js'
 
 const SESSION = '3f1c2b9a-4d5e-4f60-8a7b-1c2d3e4f5a6b'
@@ -182,6 +185,173 @@ describe('POST /api/agent', () => {
     ).rejects.toMatchObject({ code: 'SESSION_NOT_FOUND', statusCode: 404 })
   })
 })
+
+
+describe('Contexto e memória da conversa (VIA-15)', () => {
+  it('não incrementa o contador em um chamado vazio', async () => {
+    await handleAgentMessage(deps, {
+      sessionId: SESSION,
+      message: 'Me ajuda, VIA!',
+    })
+
+    const session = await store.get(SESSION)
+
+    expect(session?.turnCount).toBe(0)
+    expect(gemini).not.toHaveBeenCalled()
+  })
+
+  it('incrementa uma vez por mensagem do usuário', async () => {
+    gemini
+      .mockResolvedValueOnce(textReply('int-1', 'Olá.'))
+      .mockResolvedValueOnce(textReply('int-2', 'Tudo bem.'))
+      .mockResolvedValueOnce(textReply('int-3', 'Claro.'))
+
+    await handleAgentMessage(deps, {
+      sessionId: SESSION,
+      message: 'oi',
+    })
+
+    await handleAgentMessage(deps, {
+      sessionId: SESSION,
+      message: 'tudo bem?',
+    })
+
+    await handleAgentMessage(deps, {
+      sessionId: SESSION,
+      message: 'obrigado',
+    })
+
+    const session = await store.get(SESSION)
+
+    expect(session?.turnCount).toBe(3)
+  })
+
+  it('reinicia a cadeia de contexto depois de 20 turnos', async () => {
+    for (let turn = 1; turn <= MAX_CONTEXT_TURNS + 1; turn += 1) {
+      gemini.mockResolvedValueOnce(
+        textReply(`int-${turn}`, `Resposta ${turn}.`),
+      )
+
+      await handleAgentMessage(deps, {
+        sessionId: SESSION,
+        message: `mensagem ${turn}`,
+      })
+    }
+
+    // A vigésima mensagem ainda utiliza a cadeia anterior.
+    expect(gemini.mock.calls[MAX_CONTEXT_TURNS - 1][0])
+      .toMatchObject({
+        previousInteractionId: `int-${MAX_CONTEXT_TURNS - 1}`,
+      })
+
+    // A vigésima primeira inicia uma nova cadeia.
+    expect(gemini.mock.calls[MAX_CONTEXT_TURNS][0])
+      .toMatchObject({
+        previousInteractionId: undefined,
+        input: `mensagem ${MAX_CONTEXT_TURNS + 1}`,
+      })
+
+    const session = await store.get(SESSION)
+
+    expect(session?.turnCount).toBe(1)
+    expect(session?.lastInteractionId).toBe(
+      `int-${MAX_CONTEXT_TURNS + 1}`,
+    )
+  })
+
+  it('não incrementa o contador ao processar resultado de ferramenta', async () => {
+    await askForPhoto()
+
+    const before = await store.get(SESSION)
+
+    expect(before?.turnCount).toBe(1)
+
+    gemini.mockResolvedValueOnce(
+      textReply('int-2', 'Há uma mesa à sua frente.'),
+    )
+
+    await handleToolResult(deps, {
+      sessionId: SESSION,
+      toolCallId: 'call-1',
+      toolName: 'capture_image',
+      status: 'completed',
+      result: {
+        imageBase64: JPEG,
+        mimeType: 'image/jpeg',
+      },
+    })
+
+    const after = await store.get(SESSION)
+
+    expect(after?.turnCount).toBe(1)
+  })
+
+  it('preserva o contexto quando existe uma ferramenta pendente no limite', async () => {
+    // Constrói os primeiros 19 turnos.
+    for (let turn = 1; turn < MAX_CONTEXT_TURNS; turn += 1) {
+      gemini.mockResolvedValueOnce(
+        textReply(`int-${turn}`, `Resposta ${turn}.`),
+      )
+
+      await handleAgentMessage(deps, {
+        sessionId: SESSION,
+        message: `mensagem ${turn}`,
+      })
+    }
+
+    // O vigésimo turno solicita uma ferramenta.
+    gemini.mockResolvedValueOnce(captureCall('int-20'))
+
+    await handleAgentMessage(deps, {
+      sessionId: SESSION,
+      message: 'descreva o que está à minha frente',
+    })
+
+    const pendingSession = await store.get(SESSION)
+
+    expect(pendingSession?.turnCount).toBe(MAX_CONTEXT_TURNS)
+    expect(pendingSession?.pendingToolCall?.interactionId).toBe('int-20')
+
+    // Uma nova mensagem cancela a chamada pendente,
+    // mas continua a partir da interação que a solicitou.
+    gemini.mockResolvedValueOnce(textReply('int-21', 'Tudo bem.'))
+
+    await handleAgentMessage(deps, {
+      sessionId: SESSION,
+      message: 'deixa para lá',
+    })
+
+    expect(gemini.mock.calls[MAX_CONTEXT_TURNS][0])
+      .toMatchObject({
+        previousInteractionId: 'int-20',
+      })
+
+    const afterPending = await store.get(SESSION)
+
+    expect(afterPending?.pendingToolCall).toBeUndefined()
+    expect(afterPending?.turnCount).toBe(MAX_CONTEXT_TURNS + 1)
+
+    // Sem ferramenta pendente, a próxima mensagem reinicia a cadeia.
+    gemini.mockResolvedValueOnce(textReply('int-22', 'Pode deixar.'))
+
+    await handleAgentMessage(deps, {
+      sessionId: SESSION,
+      message: 'obrigado',
+    })
+
+    expect(gemini.mock.calls[MAX_CONTEXT_TURNS + 1][0])
+      .toMatchObject({
+        previousInteractionId: undefined,
+        input: 'obrigado',
+      })
+
+    const finalSession = await store.get(SESSION)
+
+    expect(finalSession?.turnCount).toBe(1)
+    expect(finalSession?.lastInteractionId).toBe('int-22')
+  })
+})
+
 
 describe('POST /api/agent/tool-result', () => {
   const completed = {

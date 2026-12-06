@@ -1,3 +1,4 @@
+
 import {
   GeminiServiceError,
   getGeminiClient,
@@ -19,6 +20,7 @@ import {
 import {
   createEmptySession,
   markToolCallCompleted,
+  MAX_CONTEXT_TURNS,
   type AgentSession,
   type SessionStore,
 } from './sessionStore.js'
@@ -66,7 +68,6 @@ export const createGeminiInteraction: CreateInteraction = async ({
       model: getGeminiModel(),
       system_instruction: VIA_AGENT_INSTRUCTIONS,
       tools: getGeminiToolDeclarations(),
-      // Necessário para continuar a conversa via previous_interaction_id.
       store: true,
       previous_interaction_id: previousInteractionId,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -214,6 +215,35 @@ function errorResult(callId: string, name: string, message: string) {
   }
 }
 
+/**
+ * Persiste uma sessão ativa.
+ *
+ * O retorno false significa que o armazenamento recusou a gravação,
+ * normalmente porque outra operação já encerrou a sessão.
+ */
+async function saveActiveSession(
+  deps: AgentDependencies,
+  session: AgentSession,
+): Promise<void> {
+  const saved = await deps.store.save(session)
+
+  if (!saved) {
+    throw sessionNotFound()
+  }
+}
+
+/** Garante que a sessão não foi encerrada enquanto o Gemini respondia. */
+async function ensureStillActive(
+  deps: AgentDependencies,
+  sessionId: string,
+): Promise<void> {
+  const latest = await deps.store.get(sessionId)
+
+  if (!latest || latest.status !== 'active') {
+    throw sessionNotFound()
+  }
+}
+
 function extractText(interaction: InteractionLike): string {
   const direct = interaction.output_text?.trim()
 
@@ -247,18 +277,6 @@ function extractFunctionCalls(interaction: InteractionLike) {
       arguments: step.arguments,
     }))
     .filter((call) => call.id && call.name)
-}
-
-/** Garante que a sessão não foi encerrada enquanto o Gemini respondia. */
-async function ensureStillActive(
-  deps: AgentDependencies,
-  sessionId: string,
-): Promise<void> {
-  const latest = await deps.store.get(sessionId)
-
-  if (latest?.status === 'ended') {
-    throw sessionNotFound()
-  }
 }
 
 /**
@@ -305,7 +323,6 @@ async function resolveInteraction(
   }
 
   if (calls.length > 0) {
-    // O modelo pediu algo que não existe: responde com erro e deixa ele se explicar.
     console.warn('[VIA] Ferramenta não autorizada solicitada pelo modelo.', {
       names: calls.map((call) => call.name.slice(0, 64)),
     })
@@ -353,11 +370,16 @@ export async function handleAgentMessage(
   }
 
   const session = stored ?? createEmptySession(input.sessionId)
+
+  // Compatibilidade com sessões criadas antes da inclusão do contador.
+  session.turnCount ??= 0
+  session.completedToolCallIds ??= []
+
   const { request } = stripWakePhrase(input.message)
 
   // Só o chamado, sem pedido: responde sem gastar cota da IA.
   if (!request) {
-    await deps.store.save(session)
+    await saveActiveSession(deps, session)
 
     return {
       success: true,
@@ -375,11 +397,11 @@ export async function handleAgentMessage(
   let input_: string | InteractionStep[] = request
   let previousInteractionId = session.lastInteractionId
 
-  // O usuário falou de novo sem a ferramenta ter respondido (ex.: cancelou a foto).
-  // A chamada aberta precisa ser fechada antes de continuar a conversa.
   const pending = session.pendingToolCall
 
   if (pending) {
+    // A chamada pendente precisa ser fechada antes de continuar.
+    // Não reiniciamos o contexto enquanto houver uma chamada aberta.
     input_ = [
       errorResult(
         pending.id,
@@ -391,10 +413,26 @@ export async function handleAgentMessage(
       ),
       userInput,
     ]
+
     previousInteractionId = pending.interactionId
+
     markToolCallCompleted(session, pending.id)
     session.pendingToolCall = undefined
+  } else if (session.turnCount >= MAX_CONTEXT_TURNS) {
+    // Atingiu o limite: começa uma nova cadeia de contexto no Gemini.
+    session.lastInteractionId = undefined
+    previousInteractionId = undefined
+    session.turnCount = 0
   }
+
+    // Conta uma mensagem do usuário, independentemente de haver ferramentas.
+  // Chamadas internas de function_result não incrementam este contador.
+  session.turnCount += 1
+
+  // Persiste a sessão antes da chamada externa.
+  // Isso permite verificar corretamente se ela foi encerrada
+  // enquanto o Gemini estava processando a solicitação.
+  await saveActiveSession(deps, session)
 
   const interaction = await deps.createInteraction({
     previousInteractionId,
@@ -404,8 +442,8 @@ export async function handleAgentMessage(
   const result = await resolveInteraction(deps, session, interaction)
 
   await ensureStillActive(deps, session.sessionId)
+  await saveActiveSession(deps, session)
 
-  await deps.store.save(session)
   return result
 }
 
@@ -419,6 +457,9 @@ export async function handleToolResult(
   if (!session || session.status !== 'active') {
     throw sessionNotFound()
   }
+
+  session.turnCount ??= 0
+  session.completedToolCallIds ??= []
 
   if (session.completedToolCallIds.includes(input.toolCallId)) {
     throw new AgentError(
@@ -467,7 +508,10 @@ export async function handleToolResult(
         call_id: pending.id,
         name: pending.name,
         result: [
-          { type: 'text', text: 'Foto capturada agora pela câmera do usuário.' },
+          {
+            type: 'text',
+            text: 'Foto capturada agora pela câmera do usuário.',
+          },
           {
             type: 'image',
             data: image.toString('base64'),
@@ -499,7 +543,7 @@ export async function handleToolResult(
     const result = await resolveInteraction(deps, session, interaction)
 
     await ensureStillActive(deps, session.sessionId)
-    await deps.store.save(session)
+    await saveActiveSession(deps, session)
 
     return result
   } catch (error) {
@@ -520,8 +564,13 @@ export async function handleEndSession(
   session.status = 'ended'
   session.pendingToolCall = undefined
   session.lastInteractionId = undefined
+  session.turnCount = 0
 
-  await deps.store.save(session)
+  const saved = await deps.store.save(session)
+
+  if (!saved) {
+    throw sessionNotFound()
+  }
 
   return { success: true, sessionId, status: 'ended' }
 }
