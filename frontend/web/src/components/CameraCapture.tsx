@@ -1,6 +1,8 @@
 
 import {
+  forwardRef,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type ChangeEvent,
@@ -23,6 +25,11 @@ type CameraStatus =
 interface CameraCaptureProps {
   onImageReady: (file: File | null) => void
   disabled?: boolean
+}
+
+export interface CameraCaptureHandle {
+  capturePhoto: () => Promise<File>
+  isCameraActive: () => boolean
 }
 
 async function createJpegBlob(
@@ -122,15 +129,29 @@ function getCameraErrorMessage(error: unknown): string {
   return 'Ocorreu um erro inesperado ao acessar a câmera.'
 }
 
-export default function CameraCapture({
-  onImageReady,
-  disabled = false,
-}: CameraCaptureProps) {
+function createAbortError(): DOMException {
+  return new DOMException(
+    'A captura foi cancelada.',
+    'AbortError',
+  )
+}
+
+const CameraCapture = forwardRef<
+  CameraCaptureHandle,
+  CameraCaptureProps
+>(function CameraCapture(
+  {
+    onImageReady,
+    disabled = false,
+  },
+  ref,
+) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const previewUrlRef = useRef<string | null>(null)
   const isMountedRef = useRef(true)
   const operationIdRef = useRef(0)
+  const capturePromiseRef = useRef<Promise<File> | null>(null)
 
   const [status, setStatus] = useState<CameraStatus>('idle')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -190,7 +211,10 @@ export default function CameraCapture({
     onImageReady(null)
   }
 
-  function savePreparedImage(file: File) {
+  function savePreparedImage(
+    file: File,
+    keepCameraActive = false,
+  ) {
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current)
     }
@@ -202,13 +226,32 @@ export default function CameraCapture({
     setPreviewUrl(url)
     setCapturedFile(file)
     setErrorMessage(null)
-    setStatus('captured')
+
+    if (keepCameraActive) {
+      setStatus('active')
+    } else {
+      setStatus('captured')
+    }
 
     onImageReady(file)
   }
 
+  function isCameraActive(): boolean {
+    const stream = streamRef.current
+    const video = videoRef.current
+
+    return Boolean(
+      stream &&
+      video &&
+      video.srcObject === stream &&
+      stream.getVideoTracks().some(
+        (track) => track.readyState === 'live',
+      ),
+    )
+  }
+
   async function startCamera() {
-    if (disabled) return
+    if (disabled || isCameraActive()) return
 
     const operationId = ++operationIdRef.current
 
@@ -297,7 +340,19 @@ export default function CameraCapture({
     setStatus('idle')
   }
 
-  async function capturePhoto() {
+  function capturePhoto(): Promise<File> {
+    if (capturePromiseRef.current) {
+      return capturePromiseRef.current
+    }
+
+    if (!isCameraActive()) {
+      return Promise.reject(
+        new Error(
+          'A câmera não está ativa. Ative a câmera antes de solicitar uma fotografia.',
+        ),
+      )
+    }
+
     const video = videoRef.current
 
     if (
@@ -305,14 +360,11 @@ export default function CameraCapture({
       video.videoWidth === 0 ||
       video.videoHeight === 0
     ) {
-      releaseCamera()
-
-      setErrorMessage(
-        'A câmera ainda não está pronta para capturar.',
+      return Promise.reject(
+        new Error(
+          'A câmera ainda não está pronta para capturar.',
+        ),
       )
-
-      setStatus('error')
-      return
     }
 
     const operationId = ++operationIdRef.current
@@ -320,43 +372,68 @@ export default function CameraCapture({
     setStatus('processing')
     setErrorMessage(null)
 
-    try {
-      const blob = await createJpegBlob(
-        video,
-        video.videoWidth,
-        video.videoHeight,
-      )
+    const capturePromise = (async (): Promise<File> => {
+      try {
+        const blob = await createJpegBlob(
+          video,
+          video.videoWidth,
+          video.videoHeight,
+        )
 
-      if (!isCurrentOperation(operationId)) {
-        return
+        if (!isCurrentOperation(operationId)) {
+          throw createAbortError()
+        }
+
+        if (!isCameraActive()) {
+          throw new Error(
+            'A câmera foi desligada durante a captura.',
+          )
+        }
+
+        const file = new File(
+          [blob],
+          `via-captura-${Date.now()}.jpg`,
+          {
+            type: 'image/jpeg',
+            lastModified: Date.now(),
+          },
+        )
+
+        // A câmera permanece ativa após a captura.
+        savePreparedImage(file, true)
+
+        return file
+      } catch (error) {
+        if (isCurrentOperation(operationId)) {
+          setErrorMessage(
+            getCameraErrorMessage(error),
+          )
+
+          setStatus(
+            isCameraActive() ? 'active' : 'error',
+          )
+        }
+
+        throw error
       }
+    })()
 
-      const file = new File(
-        [blob],
-        `via-captura-${Date.now()}.jpg`,
-        {
-          type: 'image/jpeg',
-          lastModified: Date.now(),
-        },
-      )
+    capturePromiseRef.current = capturePromise
 
-      releaseCamera()
-      savePreparedImage(file)
-    } catch (error) {
-      if (!isCurrentOperation(operationId)) {
-        return
-      }
+    void capturePromise.then(
+      () => {
+        if (capturePromiseRef.current === capturePromise) {
+          capturePromiseRef.current = null
+        }
+      },
+      () => {
+        if (capturePromiseRef.current === capturePromise) {
+          capturePromiseRef.current = null
+        }
+      },
+    )
 
-      releaseCamera()
-
-      setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : 'Não foi possível capturar a fotografia.',
-      )
-
-      setStatus('error')
-    }
+    return capturePromise
   }
 
   async function handleFileSelection(
@@ -437,34 +514,46 @@ export default function CameraCapture({
     ++operationIdRef.current
 
     clearCapturedImage()
+
+    if (isCameraActive()) {
+      setStatus('active')
+    }
   }
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      capturePhoto,
+      isCameraActive,
+    }),
+  )
 
   useEffect(() => {
-  const videoElement = videoRef.current
-  const operationId = operationIdRef
+    const videoElement = videoRef.current
+    const operationId = operationIdRef
 
-  isMountedRef.current = true
+    isMountedRef.current = true
 
-  return () => {
-    isMountedRef.current = false
-    operationId.current += 1
+    return () => {
+      isMountedRef.current = false
+      operationId.current += 1
 
-    streamRef.current?.getTracks().forEach((track) => {
-      track.stop()
-    })
+      streamRef.current?.getTracks().forEach((track) => {
+        track.stop()
+      })
 
-    streamRef.current = null
+      streamRef.current = null
 
-    if (videoElement) {
-      videoElement.srcObject = null
+      if (videoElement) {
+        videoElement.srcObject = null
+      }
+
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current)
+        previewUrlRef.current = null
+      }
     }
-
-    if (previewUrlRef.current) {
-      URL.revokeObjectURL(previewUrlRef.current)
-      previewUrlRef.current = null
-    }
-  }
-}, [])
+  }, [])
 
   const isBusy =
     status === 'starting' ||
@@ -475,7 +564,7 @@ export default function CameraCapture({
   const statusMessages: Record<CameraStatus, string> = {
     idle: 'Câmera desligada. Ative a câmera ou selecione uma imagem.',
     starting: 'Solicitando acesso à câmera...',
-    active: 'Câmera ativa. Posicione o ambiente e capture a fotografia.',
+    active: 'Câmera ativa. Você pode solicitar novas fotografias por voz.',
     processing: 'Preparando sua imagem...',
     captured: 'Imagem preparada com sucesso.',
     error: 'Ocorreu um problema. Consulte a mensagem de erro.',
@@ -524,7 +613,7 @@ export default function CameraCapture({
           aria-label="Pré-visualização da câmera"
         />
 
-        {previewUrl && (
+        {previewUrl && !isCameraVisible && (
           <img
             src={previewUrl}
             className="camera-capture__media"
@@ -551,7 +640,7 @@ export default function CameraCapture({
 
         <button
           type="button"
-          onClick={() => void capturePhoto()}
+          onClick={() => void capturePhoto().catch(() => {})}
           disabled={disabled || status !== 'active'}
           className="camera-capture__button camera-capture__button--primary"
         >
@@ -561,7 +650,7 @@ export default function CameraCapture({
         <button
           type="button"
           onClick={stopCamera}
-          disabled={disabled || status !== 'active'}
+          disabled={disabled || !isCameraVisible}
           className="camera-capture__button camera-capture__button--secondary"
         >
           Encerrar câmera
@@ -612,4 +701,8 @@ export default function CameraCapture({
       </p>
     </section>
   )
-}
+})
+
+CameraCapture.displayName = 'CameraCapture'
+
+export default CameraCapture

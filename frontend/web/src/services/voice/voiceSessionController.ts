@@ -209,6 +209,40 @@ export class VoiceSessionController {
     return this.transition('INTERRUPT')
   }
 
+    /**
+   * Encerra a interação atual e devolve o controlador ao estado de espera.
+   * Usado quando o usuário desativa o modo de voz.
+   */
+  stop(): boolean {
+    this.cancelCurrentOperations()
+
+    if (this.state === 'CLOSED') {
+      return false
+    }
+
+    if (this.state === 'STANDBY') {
+      return true
+    }
+
+    if (this.state === 'INITIALIZING') {
+      return this.transition('INITIALIZATION_SUCCEEDED')
+    }
+
+    if (this.state === 'RECOVERING') {
+      return this.transition('RECOVERY_SUCCEEDED')
+    }
+
+    if (this.state === 'INTERRUPTED') {
+      return this.transition('RETURN_TO_STANDBY')
+    }
+
+    if (!this.transition('INTERRUPT')) {
+      return false
+    }
+
+    return this.transition('RETURN_TO_STANDBY')
+  }
+
   close(): boolean {
     if (this.getState() === 'CLOSED') return false
 

@@ -1,6 +1,9 @@
+
 import { useRef, useState } from 'react'
 
-import CameraCapture from './components/CameraCapture'
+import CameraCapture, {
+  type CameraCaptureHandle,
+} from './components/CameraCapture'
 import VoiceExperience from './components/VoiceExperience'
 import { ouvirComando, type Comando, type ResultadoComando } from './services/comandos'
 import { descreverEFalar, obterUltimaDescricao, type OrigemPedido } from './services/fluxo'
@@ -10,7 +13,9 @@ import { estaFalando, falar, pararFala } from './services/voz'
 import './App.css'
 
 /** Frase falada quando o comando de voz não deu certo (VIA-07). */
-function fraseDeFalha(resultado: Extract<ResultadoComando, { ok: false }>): string {
+function fraseDeFalha(
+  resultado: Extract<ResultadoComando, { ok: false }>,
+): string {
   switch (resultado.motivo) {
     case 'sem_suporte':
       return COMANDOS.semSuporte
@@ -32,10 +37,30 @@ function App() {
   const [analysisError, setAnalysisError] = useState('')
   const [isListening, setIsListening] = useState(false)
 
+  const cameraRef = useRef<CameraCaptureHandle | null>(null)
+
   // Refs mantêm os valores atuais mesmo depois de operações assíncronas.
   const isAnalyzingRef = useRef(false)
   const isListeningRef = useRef(false)
   const selectedImageRef = useRef<File | null>(null)
+
+  async function captureImageForAgent(): Promise<File> {
+    const camera = cameraRef.current
+
+    if (!camera) {
+      throw new Error(
+        'O componente de câmera ainda não está disponível.',
+      )
+    }
+
+    if (!camera.isCameraActive()) {
+      throw new Error(
+        'A câmera está desligada. Ative a câmera antes de solicitar uma análise visual.',
+      )
+    }
+
+    return camera.capturePhoto()
+  }
 
   function handleImageReady(file: File | null) {
     selectedImageRef.current = file
@@ -45,7 +70,9 @@ function App() {
   }
 
   /** Pede a descrição e fala o resultado (VIA-08). */
-  async function handleDescribeImage(origem: OrigemPedido = 'toque') {
+  async function handleDescribeImage(
+    origem: OrigemPedido = 'toque',
+  ) {
     const image = selectedImageRef.current
 
     if (!image || isAnalyzingRef.current) {
@@ -83,19 +110,22 @@ function App() {
           await handleDescribeImage('voz')
         }
         return
+
       case 'repetir':
         await falar(obterUltimaDescricao() ?? NADA_PARA_REPETIR)
         return
+
       case 'ajuda':
         await falar(AJUDA)
         return
+
       case 'parar':
         pararFala()
         return
     }
   }
 
-  /** Botão de comando de voz: apertar e falar. */
+  /** Botão de comando de voz legado. */
   async function handleVoiceCommand() {
     if (estaFalando()) {
       pararFala()
@@ -111,6 +141,7 @@ function App() {
 
     try {
       await falar(COMANDOS.podeFalar)
+
       const result = await ouvirComando()
       console.info('[VIA] comando de voz', result)
 
@@ -131,7 +162,11 @@ function App() {
   return (
     <div className="app-shell">
       <header className="site-header">
-        <a href="/" className="brand" aria-label="VIA - Página inicial">
+        <a
+          href="/"
+          className="brand"
+          aria-label="VIA - Página inicial"
+        >
           <img
             src="/via-logo.png"
             alt="VIA - Página inicial"
@@ -162,14 +197,23 @@ function App() {
             ajudando você a compreender melhor o ambiente ao seu redor.
           </p>
 
-          <div className="intro__features" aria-label="Recursos do VIA">
-            <span><span aria-hidden="true">✦</span> Visão computacional</span>
-            <span><span aria-hidden="true">◉</span> Interação por voz</span>
-            <span><span aria-hidden="true">⌁</span> Mais autonomia</span>
+          <div
+            className="intro__features"
+            aria-label="Recursos do VIA"
+          >
+            <span>
+              <span aria-hidden="true">✦</span> Visão computacional
+            </span>
+            <span>
+              <span aria-hidden="true">◉</span> Interação por voz
+            </span>
+            <span>
+              <span aria-hidden="true">⌁</span> Mais autonomia
+            </span>
           </div>
         </section>
 
-        <VoiceExperience />
+        <VoiceExperience captureImage={captureImageForAgent} />
 
         <section
           className="workspace"
@@ -180,13 +224,19 @@ function App() {
               <div>
                 <p className="section-kicker">01 / CAPTURA</p>
                 <h2>Traga o mundo para perto.</h2>
-                <p>Capture uma imagem ou escolha uma fotografia para começar.</p>
+                <p>
+                  Capture uma imagem ou escolha uma fotografia para começar.
+                </p>
               </div>
-              <span className="step-icon" aria-hidden="true">◎</span>
+
+              <span className="step-icon" aria-hidden="true">
+                ◎
+              </span>
             </div>
 
             <div className="capture-panel__content">
               <CameraCapture
+                ref={cameraRef}
                 onImageReady={handleImageReady}
                 disabled={isAnalyzing}
               />
@@ -201,9 +251,18 @@ function App() {
               <div>
                 <p className="section-kicker">02 / INTELIGÊNCIA</p>
                 <h2 id="analysis-title">Descrição inteligente</h2>
-                <p>O VIA interpreta a imagem e transforma o conteúdo visual em palavras.</p>
+                <p>
+                  O VIA interpreta a imagem e transforma o conteúdo visual em
+                  palavras.
+                </p>
               </div>
-              <span className="step-icon step-icon--cyan" aria-hidden="true">✧</span>
+
+              <span
+                className="step-icon step-icon--cyan"
+                aria-hidden="true"
+              >
+                ✧
+              </span>
             </div>
 
             <div className="action-buttons">
@@ -224,21 +283,26 @@ function App() {
                 aria-label="Falar um comando"
                 aria-pressed={isListening}
               >
-                <span aria-hidden="true">{isListening ? '◉' : '⌁'}</span>
+                <span aria-hidden="true">
+                  {isListening ? '◉' : '⌁'}
+                </span>
                 {isListening ? 'Ouvindo...' : 'Falar um comando'}
               </button>
             </div>
 
-            {/*
-              Sem aria-live / role="alert": o VIA já fala a descrição e os erros.
-              Evita que o leitor de tela anuncie o mesmo conteúdo sobre a voz do app.
-            */}
             {isAnalyzing && (
               <div className="analysis-status" role="status">
-                <span className="loading-indicator" aria-hidden="true" />
+                <span
+                  className="loading-indicator"
+                  aria-hidden="true"
+                />
+
                 <div>
                   <strong>O VIA está analisando a imagem</strong>
-                  <p>Estamos interpretando os elementos visuais. Aguarde um instante.</p>
+                  <p>
+                    Estamos interpretando os elementos visuais. Aguarde um
+                    instante.
+                  </p>
                 </div>
               </div>
             )}
@@ -253,35 +317,60 @@ function App() {
             {description && (
               <div className="description-card">
                 <div className="description-card__heading">
-                  <span className="description-card__icon" aria-hidden="true">✧</span>
+                  <span
+                    className="description-card__icon"
+                    aria-hidden="true"
+                  >
+                    ✧
+                  </span>
+
                   <div>
-                    <p className="section-kicker">RESULTADO DA ANÁLISE</p>
+                    <p className="section-kicker">
+                      RESULTADO DA ANÁLISE
+                    </p>
                     <h3>O que o VIA identificou</h3>
                   </div>
                 </div>
-                <p className="description-card__text">{description}</p>
+
+                <p className="description-card__text">
+                  {description}
+                </p>
               </div>
             )}
 
             {!description && !isAnalyzing && !analysisError && (
               <div className="analysis-empty">
-                <span className="analysis-empty__icon" aria-hidden="true">◉</span>
+                <span
+                  className="analysis-empty__icon"
+                  aria-hidden="true"
+                >
+                  ◉
+                </span>
+
                 <strong>Sua descrição aparecerá aqui</strong>
-                <p>Depois de enviar uma imagem, o VIA apresentará uma descrição clara do conteúdo.</p>
+
+                <p>
+                  Depois de enviar uma imagem, o VIA apresentará uma descrição
+                  clara do conteúdo.
+                </p>
               </div>
             )}
           </section>
         </section>
 
         <aside className="notice">
-          <span className="notice__icon" aria-hidden="true">ⓘ</span>
+          <span className="notice__icon" aria-hidden="true">
+            ⓘ
+          </span>
+
           <div>
             <h2>Uma tecnologia de apoio, não de substituição.</h2>
+
             <p>
-              O VIA é uma solução experimental de acessibilidade. Suas descrições
-              podem conter erros e não substituem bengalas, cães-guia ou técnicas
-              de orientação e mobilidade. Não utilize suas respostas como garantia
-              de segurança para locomoção.
+              O VIA é uma solução experimental de acessibilidade. Suas
+              descrições podem conter erros e não substituem bengalas,
+              cães-guia ou técnicas de orientação e mobilidade. Não utilize
+              suas respostas como garantia de segurança para locomoção.
             </p>
           </div>
         </aside>
@@ -290,7 +379,9 @@ function App() {
       <footer className="site-footer">
         <span className="site-footer__brand">VIA</span>
         <span>Assistente Inteligente de Acessibilidade</span>
-        <span className="site-footer__tagline">DESCREVA · ENTENDA · DESCUBRA</span>
+        <span className="site-footer__tagline">
+          DESCREVA · ENTENDA · DESCUBRA
+        </span>
       </footer>
     </div>
   )

@@ -52,13 +52,19 @@ export class WakeWordSessionCoordinator {
 
     if (this.active) return
 
+    if (this.handlingDetection) {
+      throw new Error(
+        'A interação anterior ainda está sendo encerrada. Aguarde um instante e tente novamente.',
+      )
+    }
+
     const voiceState = this.options.controller.getState()
 
     if (voiceState === 'INITIALIZING') {
       this.options.controller.initialize()
     } else if (voiceState !== 'STANDBY') {
       throw new Error(
-        'A sessão VIA-12 precisa estar em espera para ativar a palavra-chave.',
+        `Não foi possível ativar a palavra-chave. Estado atual da sessão: ${voiceState}.`,
       )
     }
 
@@ -86,11 +92,11 @@ export class WakeWordSessionCoordinator {
 
     this.active = false
 
-    if (this.options.controller.getState() !== 'STANDBY') {
-      this.options.controller.interrupt()
-    }
+    // Cancela a interação e garante o retorno do controlador ao STANDBY.
+    this.options.controller.stop()
 
     this.setStatus('stopped')
+
     await this.options.detector.stop()
   }
 
@@ -122,7 +128,7 @@ export class WakeWordSessionCoordinator {
     this.setStatus('activating')
 
     try {
-      // O detector libera o microfone antes de a VIA começar a falar/escutar.
+      // Libera o microfone do HEED antes de iniciar a conversa.
       await this.options.detector.stop()
 
       if (!this.active || this.disposed) return
@@ -132,6 +138,7 @@ export class WakeWordSessionCoordinator {
       if (!this.active || this.disposed) return
 
       this.setStatus('conversation')
+
       await this.options.controller.activate()
 
       if (!this.active || this.disposed) return
@@ -145,12 +152,12 @@ export class WakeWordSessionCoordinator {
           this.setStatus('waiting_for_wake_word')
         }
       } else {
-        // Uma sessão interrompida não deve reabrir o microfone automaticamente.
+        this.options.controller.stop()
         this.setStatus('stopped')
         this.active = false
       }
     } catch (cause) {
-      if (!this.disposed) {
+      if (!this.disposed && this.active) {
         this.active = false
         this.setStatus('error', this.normalizeError(cause))
       }
