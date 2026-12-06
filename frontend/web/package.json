@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "test": "node --test tests/voiceMachine.test.mjs tests/voiceSessionController.test.mjs tests/porcupineWakeWordDetector.test.mjs tests/wakeWordSessionCoordinator.test.mjs",
+    "test": "node --test tests/voiceMachine.test.mjs tests/voiceSessionController.test.mjs tests/porcupineWakeWordDetector.test.mjs tests/wakeWordSessionCoordinator.test.mjs tests/localCommands.test.mjs tests/imageQuality.test.mjs tests/agentClient.test.mjs tests/agentConversation.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

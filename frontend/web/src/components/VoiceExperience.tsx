@@ -1,6 +1,12 @@
 
 import { useEffect, useRef, useState } from 'react'
 
+import { createAgentClient } from '../services/agent/agentClient'
+import { createAgentConversation } from '../services/agent/agentConversation'
+import { ORIENTACAO_INICIAL } from '../services/agent/agentMessages'
+import { parseYesNo } from '../services/agent/localCommands'
+import { captureStillImage } from '../services/camera/cameraCapture'
+import { playEarcon, unlockEarcons } from '../services/voice/earcons'
 import { VoiceSessionController } from '../services/voice/voiceSessionController'
 import type { VoiceState } from '../services/voice/voiceMachine'
 import { createPorcupineWakeWordDetector } from '../services/voice/wakeWord/createPorcupineWakeWordDetector'
@@ -30,6 +36,13 @@ type SpeechWindow = Window & {
   SpeechRecognition?: BrowserSpeechRecognitionConstructor
   webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor
 }
+
+/** Falado quando a sessão falha e volta à espera (VIA-18). Não cita "VIA" para não reativar a palavra-chave. */
+const FALHA_SESSAO = 'Tive um problema e parei de ouvir. Pode me chamar de novo.'
+const FALHA_ATIVACAO =
+  'Não consegui ligar a escuta da palavra de ativação. Peça ajuda para verificar a permissão do microfone.'
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
 
 const INITIAL_SNAPSHOT: WakeWordCoordinatorSnapshot = {
   status: 'stopped',
@@ -184,13 +197,32 @@ export default function VoiceExperience() {
     let disposed = false
 
     try {
+      // VIA-17: agente + captura automática pela câmera traseira.
+      const conversation = createAgentConversation({
+        client: createAgentClient({ baseUrl: API_BASE_URL }),
+        capture: captureStillImage,
+        announce: async (text, signal) => {
+          await speakWithBrowser(text, signal)
+        },
+        announceInBackground: (text) => {
+          void speakWithBrowser(text, new AbortController().signal)
+        },
+        confirm: async (question, signal) => {
+          const asked = await speakWithBrowser(question, signal)
+          if (!asked.terminou) return false
+
+          const answer = await listenToSpeech(signal)
+          return answer.ok && parseYesNo(answer.input.transcript) === 'sim'
+        },
+        onError: (error) => console.warn('[VIA] Falha no agente.', error),
+      })
+
       const controller = new VoiceSessionController({
         activationPrompt: 'VIA ativada. Estou ouvindo.',
         speak: speakWithBrowser,
         listen: listenToSpeech,
-        processRequest: async ({ transcript }) => ({
-          response: `Recebi sua solicitação: ${transcript}. O agente conversacional generativo ainda será integrado na próxima etapa.`,
-        }),
+        processRequest: (input, signal) =>
+          conversation.processRequest(input, signal),
         recognitionFailureMessage: (result) => {
           if (result.reason === 'microphone_denied') {
             return 'Não consegui acessar o microfone para ouvir sua solicitação.'
@@ -201,17 +233,35 @@ export default function VoiceExperience() {
           return 'Não consegui reconhecer sua fala. Você pode tentar novamente.'
         },
         cancelSpeech: () => window.speechSynthesis?.cancel(),
-        onStateChange: (voiceState) => {
+        onStateChange: (voiceState, previousState) => {
+          // VIA-18: sons curtos para estados importantes.
+          if (voiceState === 'LISTENING') void playEarcon('ouvindo')
+          if (voiceState === 'PROCESSING' && previousState === 'LISTENING') {
+            void playEarcon('processando')
+          }
+
+          // Conversa terminou: a próxima ativação começa um contexto novo.
+          if (voiceState === 'STANDBY' && previousState !== 'INITIALIZING') {
+            conversation.reset()
+          }
+
           if (!disposed) {
             setSnapshot((current) => ({ ...current, voiceState }))
           }
+        },
+        onError: (error) => {
+          console.warn('[VIA] Falha na sessão de voz.', error)
+          // Todo erro precisa ser falado (VIA-18).
+          void playEarcon('erro').then(() =>
+            speakWithBrowser(FALHA_SESSAO, new AbortController().signal),
+          )
         },
       })
 
       const coordinator = new WakeWordSessionCoordinator({
         detector: createPorcupineWakeWordDetector(),
         controller,
-        feedback: { playActivation: async () => undefined },
+        feedback: { playActivation: () => playEarcon('ativacao') },
         onChange: (nextSnapshot) => {
           if (!disposed) setSnapshot(nextSnapshot)
         },
@@ -222,6 +272,7 @@ export default function VoiceExperience() {
       return () => {
         disposed = true
         coordinatorRef.current = null
+        conversation.reset()
         void coordinator.dispose()
       }
     } catch (error) {
@@ -241,10 +292,16 @@ export default function VoiceExperience() {
     if (!coordinator) return
 
     setSetupError('')
+    // Precisa acontecer dentro do toque para o navegador liberar o áudio.
+    unlockEarcons()
+
     try {
+      // VIA-18: orientação inicial antes de começar a ouvir a palavra VIA.
+      await speakWithBrowser(ORIENTACAO_INICIAL, new AbortController().signal)
       await coordinator.start()
       setSnapshot(coordinator.getSnapshot())
     } catch (error) {
+      void speakWithBrowser(FALHA_ATIVACAO, new AbortController().signal)
       setSetupError(
         error instanceof Error
           ? error.message
@@ -298,7 +355,7 @@ export default function VoiceExperience() {
           </p>
         )}
         <p className="voice-experience__hint">
-          Nesta etapa, a ativação e os estados de voz estão conectados. As respostas generativas e as ferramentas serão integradas nas próximas etapas.
+          Depois de chamar, peça por exemplo “o que tem na minha frente?”: o VIA tira a foto sozinho. Diga “ajuda” para ouvir as opções e “encerrar” para terminar.
         </p>
       </div>
 

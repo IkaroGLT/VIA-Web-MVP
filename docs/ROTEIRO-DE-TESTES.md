@@ -13,6 +13,7 @@ Este roteiro testa o app **completo**: a câmera e o backend do Ikaro (VIA-04 e 
 | VIA-07 Comandos de voz | ❌ **Não** | O reconhecimento das frases foi testado no PC. O microfone de verdade não foi testado |
 | VIA-09 Registro na planilha | ❌ **Não** | O registro aparece no console. O envio à planilha real não foi testado |
 | VIA-13/14 Agente e ferramentas (backend) | ❌ **Não** | 39 testes automáticos passam com o Gemini simulado. Gemini real, Redis real e integração com o frontend ainda não foram testados |
+| VIA-17/18 Câmera por voz e uso sem a tela | ❌ **Não** | No PC: 53 testes automáticos, lint e build passam, com backend e câmera simulados. Microfone, câmera e TalkBack reais não foram testados |
 
 > **Câmera e microfone só funcionam em HTTPS** (ou em `localhost` no próprio PC). No celular, use o **link da Vercel**. O endereço `http://192.168...` bloqueia os dois.
 
@@ -152,6 +153,33 @@ Com o Gemini real (use um mesmo `sessionId` UUID em cada sequência):
 Pontos para conferir com o Gemini real:
 - [ ] A API `interactions` aceita imagem dentro de `function_result` e continua a conversa com `previous_interaction_id`. Os testes automáticos simulam isso; só o teste real confirma.
 - [ ] As interações ficam guardadas no Google (`store: true`), conforme a política do Gemini. Citar no termo de consentimento.
+
+## 5B. Câmera por voz e uso sem a tela (VIA-17 e VIA-18)
+
+Só no link HTTPS, com o backend do agente no ar. Na seção "Converse com o VIA", toque **uma vez** em "Ativar palavra VIA". Depois disso, **não toque mais na tela**.
+
+| Faça | Deve acontecer | OK? |
+|---|---|---|
+| Tocar em "Ativar palavra VIA" | Fala a orientação inicial ("VIA pronto...") e só depois passa a esperar a palavra | [ ] |
+| Dizer "VIA" | Som de ativação (dois tons subindo), "VIA ativada. Estou ouvindo." e um bip curto de "pode falar" | [ ] |
+| "O que tem na minha frente?" | Bip grave, "Vou tirar uma foto...", foto tirada **sozinha** com a câmera **traseira**, "Foto tirada. Analisando." e a descrição | [ ] |
+| Em seguida, "qual a cor do copo?" | Responde **sem** tirar outra foto | [ ] |
+| "Leia o rótulo" apontando para uma embalagem | Tira a foto e lê o texto | [ ] |
+| Pedir foto com o celular virado para a mesa (tudo escuro) | "A foto ficou muito escura..." sem enviar ao servidor | [ ] |
+| "Ajuda" | Explica o que o VIA faz, sem chamar a IA | [ ] |
+| "Cancela" | "Tudo bem, cancelei..." e continua ouvindo | [ ] |
+| "Tchau" ou "encerrar" | "Até logo..." e volta a esperar a palavra VIA | [ ] |
+| Ficar calado duas vezes | Pergunta se ainda precisa de ajuda e depois volta à espera | [ ] |
+| Modo avião e pedir "o que tem na minha frente" | "Estou sem internet..." **falado** | [ ] |
+| Negar a câmera na primeira captura | "Não tenho permissão para usar a câmera..." **falado** | [ ] |
+| Câmera da seção de captura ligada ao mesmo tempo | Anotar se a captura por voz funciona ou se fala "A câmera está ocupada..." | [ ] |
+| A câmera desliga depois da foto | O indicador de câmera do Android apaga logo após "Foto tirada" | [ ] |
+| Repetir 10 vezes "o que tem na minha frente" | Anotar o tempo médio entre o fim da fala e o início da descrição: ___ s | [ ] |
+
+Com o **TalkBack ligado**:
+- [ ] O botão "Ativar palavra VIA" é encontrado e lido corretamente.
+- [ ] Depois de ativar, a voz do TalkBack (que lê o status da tela) atrapalha a voz do VIA? Anotar.
+- [ ] O microfone capta a própria voz do VIA ou do TalkBack como se fosse um pedido? Anotar.
 
 ## 6. Segurança e desempenho
 
