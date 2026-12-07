@@ -2,7 +2,7 @@
 import type {
   AgentToolCall,
   AgentToolResult,
-} from './agentClient'
+} from './agentClient.ts'
 
 const ALLOWED_TOOL_NAME = 'capture_image'
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024
@@ -17,7 +17,18 @@ const ALLOWED_PURPOSES = [
 type CapturePurpose = (typeof ALLOWED_PURPOSES)[number]
 
 export interface AgentToolExecutorOptions {
-  captureImage: () => Promise<File>
+  /** Tira a foto. Recebe o sinal para cancelar a câmera no meio. */
+  captureImage: (signal?: AbortSignal) => Promise<File>
+
+  /**
+   * Pergunta ao usuário, por voz, se pode tirar a foto (VIA-18).
+   * Só é usada quando o backend marca confirmationRequired.
+   * Sem esta função, a ação que exige confirmação é recusada.
+   */
+  confirmCapture?: (signal?: AbortSignal) => Promise<boolean>
+
+  /** Avisa, por voz, que a foto vai ser tirada (ex.: apontar o celular). */
+  announceCapture?: (signal?: AbortSignal) => Promise<void>
 }
 
 const executions = new Map<string, Promise<AgentToolResult>>()
@@ -102,15 +113,6 @@ async function executeCapture(
     )
   }
 
-  if (toolCall.confirmationRequired) {
-    return createFailure(
-      sessionId,
-      toolCall,
-      'CONFIRMATION_REQUIRED',
-      'Esta ação exige confirmação do usuário.',
-    )
-  }
-
   if (!isCapturePurpose(toolCall.arguments?.purpose)) {
     return createFailure(
       sessionId,
@@ -120,8 +122,35 @@ async function executeCapture(
     )
   }
 
+  if (toolCall.confirmationRequired) {
+    if (!options.confirmCapture) {
+      return createFailure(
+        sessionId,
+        toolCall,
+        'CONFIRMATION_REQUIRED',
+        'Esta ação exige confirmação do usuário.',
+      )
+    }
+
+    // A resposta vale só para esta foto: um "sim" não autoriza outra ação.
+    const accepted = await options.confirmCapture(signal)
+    throwIfAborted(signal)
+
+    if (!accepted) {
+      return createFailure(
+        sessionId,
+        toolCall,
+        'USER_DECLINED',
+        'O usuário não autorizou a foto.',
+      )
+    }
+  }
+
   try {
-    const file = await options.captureImage()
+    await options.announceCapture?.(signal)
+    throwIfAborted(signal)
+
+    const file = await options.captureImage(signal)
     throwIfAborted(signal)
 
     const imageBase64 = await fileToBase64(file, signal)

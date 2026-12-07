@@ -13,6 +13,8 @@ Este roteiro testa o app **completo**: a câmera e o backend do Ikaro (VIA-04 e 
 | VIA-07 Comandos de voz | ❌ **Não** | O reconhecimento das frases foi testado no PC. O microfone de verdade não foi testado |
 | VIA-09 Registro na planilha | ❌ **Não** | O registro aparece no console. O envio à planilha real não foi testado |
 | VIA-13/14 Agente e ferramentas (backend) | ❌ **Não** | 39 testes automáticos passam com o Gemini simulado. Gemini real, Redis real e integração com o frontend ainda não foram testados |
+| VIA-17/18 Câmera por voz e uso sem a tela | ❌ **Não** | Refeito sobre a main (HEED V2 e agente do Ikaro). No PC: 54 testes do frontend, lint, typecheck e build passam, com backend e câmera simulados. Microfone, câmera e TalkBack reais não foram testados |
+| VIA-19 Validação do backend | ⏳ Parcial | 92 testes automáticos passam. Teste com o Gemini real e avaliação de 20 casos prontos, esperando a chave. Relatório em `docs/relatorios/relatorio-tecnico-backend.md` |
 
 > **Câmera e microfone só funcionam em HTTPS** (ou em `localhost` no próprio PC). No celular, use o **link da Vercel**. O endereço `http://192.168...` bloqueia os dois.
 
@@ -152,6 +154,49 @@ Com o Gemini real (use um mesmo `sessionId` UUID em cada sequência):
 Pontos para conferir com o Gemini real:
 - [ ] A API `interactions` aceita imagem dentro de `function_result` e continua a conversa com `previous_interaction_id`. Os testes automáticos simulam isso; só o teste real confirma.
 - [ ] As interações ficam guardadas no Google (`store: true`), conforme a política do Gemini. Citar no termo de consentimento.
+
+## 5B. Câmera por voz e uso sem a tela (VIA-17 e VIA-18)
+
+Só no link HTTPS, com o backend do agente no ar. Na seção "Converse com o VIA", toque **uma vez** em "Ativar palavra VIA". Depois disso, **não toque mais na tela**. Deixe a câmera da seção de captura **desligada**: o VIA deve ligar a câmera sozinho.
+
+| Faça | Deve acontecer | OK? |
+|---|---|---|
+| Tocar em "Ativar palavra VIA" | Fala a orientação inicial ("Modo de voz ligado...") só na primeira vez, e depois passa a esperar a palavra | [ ] |
+| Dizer "VIA" | Som de ativação (dois tons subindo), "VIA ativada. Estou ouvindo." e um bip curto de "pode falar" | [ ] |
+| "O que tem na minha frente?" | Bip grave, "Vou tirar uma foto...", foto tirada **sozinha** com a câmera **traseira** e a descrição | [ ] |
+| Em seguida, "qual a cor do copo?" | Responde **sem** tirar outra foto | [ ] |
+| "Leia o rótulo" apontando para uma embalagem | Tira a foto e lê o texto | [ ] |
+| Pedir foto com o celular virado para a mesa (tudo escuro) | O VIA explica que a foto ficou escura (a imagem não é enviada) | [ ] |
+| "Ajuda" | Explica o que o VIA faz, sem chamar a IA | [ ] |
+| "Cancela" | "Tudo bem, cancelei..." e continua ouvindo | [ ] |
+| "Tchau" ou "encerrar" | "Até logo..." e volta a esperar a palavra VIA. A próxima conversa começa do zero | [ ] |
+| Depois de uma foto, fazer outro pedido por voz | O microfone continua funcionando | [ ] |
+| Ficar calado duas vezes | Pergunta se ainda precisa de ajuda e depois volta à espera | [ ] |
+| Modo avião e pedir "o que tem na minha frente" | Som de erro e "Estou sem internet..." **falado** | [ ] |
+| Negar a câmera na primeira captura | O VIA explica, por voz, que não tem permissão para usar a câmera | [ ] |
+| Ligar a câmera da seção de captura e pedir uma foto por voz | Usa a câmera da tela, sem erro de câmera ocupada | [ ] |
+| A câmera desliga depois da foto | O indicador de câmera do Android apaga logo depois da captura | [ ] |
+| "Desativar modo de voz" durante uma captura | A câmera desliga e nada mais é falado | [ ] |
+| Repetir 10 vezes "o que tem na minha frente" | Anotar o tempo médio entre o fim da fala e o início da descrição: ___ s | [ ] |
+
+A confirmação por voz ("Posso tirar uma foto? Diga sim ou não") só aparece se o backend marcar a ferramenta como `confirmationRequired`. Hoje o `capture_image` não marca, então ela está coberta só pelos testes automáticos.
+
+Com o **TalkBack ligado**:
+- [ ] O botão "Ativar palavra VIA" é encontrado e lido corretamente.
+- [ ] Depois de ativar, a voz do TalkBack (que lê o status da tela) atrapalha a voz do VIA? Anotar.
+- [ ] O microfone capta a própria voz do VIA ou do TalkBack como se fosse um pedido? Anotar.
+
+## 5C. Validação do backend (VIA-19)
+
+No PC, dentro de `backend/`. Detalhes e resultados em `docs/relatorios/relatorio-tecnico-backend.md`.
+
+- [ ] `npm test` e `npm run typecheck` passam (sem chave nenhuma).
+- [ ] Preencher `GEMINI_API_KEY` em `backend/.env.local`.
+- [ ] Teste real do Gemini: `$env:RUN_GEMINI_INTEGRATION='1'; npx vitest run src/agent/gemini.integration.test.ts`. Os 3 testes passam?
+- [ ] Avaliação dos 20 casos: `$env:RUN_AGENT_EVAL='1'; npx vitest run src/agent/agent.eval.test.ts`. Abrir `docs/relatorios/avaliacao-agente.md` e **ler as respostas**, não só os ✅.
+- [ ] Copiar a taxa de aprovação e a latência para o relatório técnico.
+- [ ] Com o Upstash preenchido: `$env:RUN_REDIS_INTEGRATION='1'; npx vitest run src/agent/sessionStore.redis.integration.test.ts`.
+- [ ] Depois de publicado, conferir no painel da Vercel se aparecem as linhas `[VIA] métrica` e se elas não têm texto do usuário.
 
 ## 6. Segurança e desempenho
 

@@ -43,6 +43,25 @@ function sendAgentError(
 }
 
 /**
+ * Registra uma linha por requisição para medir latência (VIA-19).
+ * Nunca registra texto, imagem, sessionId ou IP.
+ */
+function logRequestMetrics(
+  req: VercelRequest,
+  res: VercelResponse,
+  totalMs: number,
+  timing: { aiMs: number; aiCalls: number },
+) {
+  console.info('[VIA] métrica', {
+    endpoint: (req.url ?? '').split('?')[0],
+    status: res.statusCode,
+    totalMs,
+    aiMs: timing.aiMs,
+    aiCalls: timing.aiCalls,
+  })
+}
+
+/**
  * Executa um endpoint do agente com as verificações comuns
  * e converte qualquer falha no formato de erro do contrato.
  */
@@ -66,6 +85,10 @@ export async function runAgentEndpoint(
     return
   }
 
+  // VIA-19: métricas de tempo, sem nenhum conteúdo do usuário.
+  const startedAt = Date.now()
+  const timing = { aiMs: 0, aiCalls: 0 }
+
   try {
     const rateLimit = await consumeRateLimit(getClientIp(req), 'agent')
 
@@ -85,7 +108,16 @@ export async function runAgentEndpoint(
 
     const deps: AgentDependencies = {
       store: getSessionStore(),
-      createInteraction: createGeminiInteraction,
+      createInteraction: async (params) => {
+        const aiStartedAt = Date.now()
+        timing.aiCalls += 1
+
+        try {
+          return await createGeminiInteraction(params)
+        } finally {
+          timing.aiMs += Date.now() - aiStartedAt
+        }
+      },
     }
 
     const result = await handle(body, deps)
@@ -154,5 +186,7 @@ export async function runAgentEndpoint(
       'Ocorreu um erro interno. Tente novamente mais tarde.',
       true,
     )
+  } finally {
+    logRequestMetrics(req, res, Date.now() - startedAt, timing)
   }
 }

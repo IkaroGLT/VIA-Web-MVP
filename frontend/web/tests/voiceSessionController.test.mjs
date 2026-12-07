@@ -415,3 +415,32 @@ test('dois erros consecutivos de reconhecimento retornam ao standby', async () =
   assert.equal(falas[0], 'Estou ouvindo.')
   assert.equal(controller.getState(), 'STANDBY')
 })
+
+test('volta à espera após uma resposta que encerra a conversa', async () => {
+  const falas = []
+  let escutas = 0
+
+  const controller = new VoiceSessionController(
+    criarDependencias({
+      speak: async (text) => {
+        falas.push(text)
+        return { terminou: true }
+      },
+      listen: async () => {
+        escutas += 1
+        return { ok: true, input: { transcript: 'tchau' } }
+      },
+      processRequest: async () => ({
+        response: 'Até logo.',
+        endConversation: true,
+      }),
+    }),
+  )
+
+  controller.initialize()
+  await controller.activate()
+
+  assert.deepEqual(falas, ['Estou ouvindo.', 'Até logo.'])
+  assert.equal(escutas, 1)
+  assert.equal(controller.getState(), 'STANDBY')
+})

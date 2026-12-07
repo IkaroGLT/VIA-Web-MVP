@@ -33,6 +33,8 @@ export interface VoiceSpeechResult {
 
 export interface VoiceTurnResult {
   response: string
+  /** Depois de falar a resposta, volta à espera (ex.: "encerrar"). */
+  endConversation?: boolean
 }
 
 export interface VoiceSessionDependencies {
@@ -323,6 +325,7 @@ export class VoiceSessionController {
         )
 
         response = turn.response
+        shouldReturnToStandby = turn.endConversation === true
       } else {
         response =
           this.dependencies.recognitionFailureMessage?.(result) ??

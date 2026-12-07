@@ -5,6 +5,9 @@ import {
   endAgentConversation,
   processAgentConversation,
 } from '../services/agent/agentConversationService'
+import { CAPTURA, ORIENTACAO_INICIAL } from '../services/agent/agentMessages'
+import { parseYesNo } from '../services/agent/localCommands'
+import { playEarcon, unlockEarcons } from '../services/voice/earcons'
 import { VoiceSessionController } from '../services/voice/voiceSessionController'
 import type { VoiceState } from '../services/voice/voiceMachine'
 import { createHeedWakeWordDetector } from '../services/voice/wakeWord/createHeedWakeWordDetector'
@@ -12,7 +15,7 @@ import { WakeWordSessionCoordinator } from '../services/voice/wakeWord/WakeWordS
 import type { WakeWordCoordinatorSnapshot } from '../services/voice/wakeWord/wakeWordTypes'
 
 interface VoiceExperienceProps {
-  captureImage?: () => Promise<File>
+  captureImage?: (signal?: AbortSignal) => Promise<File>
 }
 
 type RecognitionAlternative = { transcript: string }
@@ -194,6 +197,34 @@ function speakWithBrowser(text: string, signal: AbortSignal) {
   })
 }
 
+/** Fala sem lançar erro: avisos curtos não podem travar o fluxo. */
+async function announce(text: string, signal?: AbortSignal): Promise<void> {
+  await speakWithBrowser(text, signal ?? new AbortController().signal)
+}
+
+/**
+ * Pergunta, por voz, se pode tirar a foto (VIA-18).
+ * Só um "sim" claro autoriza; silêncio ou dúvida contam como não.
+ */
+async function confirmCaptureByVoice(signal?: AbortSignal): Promise<boolean> {
+  const controller = new AbortController()
+  const forwardAbort = () => controller.abort()
+
+  signal?.addEventListener('abort', forwardAbort, { once: true })
+
+  try {
+    await speakWithBrowser(CAPTURA.confirmar, controller.signal)
+
+    if (controller.signal.aborted) return false
+
+    const answer = await listenToSpeech(controller.signal)
+
+    return answer.ok && parseYesNo(answer.input.transcript) === 'sim'
+  } finally {
+    signal?.removeEventListener('abort', forwardAbort)
+  }
+}
+
 function describeVoiceState(
   snapshot: WakeWordCoordinatorSnapshot,
 ): string {
@@ -262,6 +293,7 @@ export default function VoiceExperience({
 
   const coordinatorRef = useRef<WakeWordSessionCoordinator | null>(null)
   const captureImageRef = useRef(captureImage)
+  const orientedRef = useRef(false)
 
   useEffect(() => {
     captureImageRef.current = captureImage
@@ -277,9 +309,9 @@ export default function VoiceExperience({
         listen: listenToSpeech,
 
         processRequest: async ({ transcript }, signal) => {
-          const response = await processAgentConversation(transcript, {
+          const turn = await processAgentConversation(transcript, {
             signal,
-            captureImage: async () => {
+            captureImage: async (captureSignal) => {
               const capture = captureImageRef.current
 
               if (!capture) {
@@ -288,11 +320,24 @@ export default function VoiceExperience({
                 )
               }
 
-              return capture()
+              return capture(captureSignal)
+            },
+            confirmCapture: confirmCaptureByVoice,
+            announceCapture: (captureSignal) =>
+              announce(CAPTURA.aviso, captureSignal),
+            onError: (error) => {
+              console.warn('[VIA] Falha no agente.', error)
             },
           })
 
-          return { response }
+          if (turn.failed) {
+            await playEarcon('erro')
+          }
+
+          return {
+            response: turn.response,
+            endConversation: turn.endConversation,
+          }
         },
 
         recognitionFailureMessage: (result) => {
@@ -309,7 +354,14 @@ export default function VoiceExperience({
 
         cancelSpeech: () => window.speechSynthesis?.cancel(),
 
-        onStateChange: (voiceState) => {
+        onStateChange: (voiceState, previousState) => {
+          // Sons curtos marcam a escuta e o processamento (VIA-18).
+          if (voiceState === 'LISTENING' && previousState !== 'LISTENING') {
+            void playEarcon('ouvindo')
+          } else if (voiceState === 'PROCESSING') {
+            void playEarcon('processando')
+          }
+
           if (!disposed) {
             setSnapshot((current) => ({
               ...current,
@@ -319,6 +371,8 @@ export default function VoiceExperience({
         },
 
         onError: (error) => {
+          void playEarcon('erro')
+
           if (!disposed) {
             setSetupError(
               error instanceof Error
@@ -333,7 +387,7 @@ export default function VoiceExperience({
         detector: createHeedWakeWordDetector(),
         controller,
         feedback: {
-          playActivation: async () => undefined,
+          playActivation: () => playEarcon('ativacao'),
         },
         onChange: (nextSnapshot) => {
           if (!disposed) {
@@ -371,8 +425,17 @@ export default function VoiceExperience({
     if (!coordinator) return
 
     setSetupError('')
+    // O toque no botão libera o áudio do navegador para os sons.
+    unlockEarcons()
 
     try {
+      // A orientação é falada antes de o HEED começar a ouvir,
+      // para a própria fala não acionar a palavra VIA.
+      if (!orientedRef.current) {
+        orientedRef.current = true
+        await announce(ORIENTACAO_INICIAL)
+      }
+
       await coordinator.start()
       setSnapshot(coordinator.getSnapshot())
     } catch (error) {

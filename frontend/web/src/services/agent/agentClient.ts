@@ -9,7 +9,8 @@
  */
 
 const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL ?? ''
+  // "?." permite importar este módulo nos testes do Node, fora do Vite.
+  import.meta.env?.VITE_API_BASE_URL ?? ''
 ).replace(/\/+$/, '')
 
 export type AgentResponseType = 'final' | 'clarification'

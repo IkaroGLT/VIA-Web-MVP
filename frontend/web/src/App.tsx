@@ -5,6 +5,7 @@ import CameraCapture, {
   type CameraCaptureHandle,
 } from './components/CameraCapture'
 import VoiceExperience from './components/VoiceExperience'
+import { captureStillImage } from './services/camera/cameraCapture'
 import { ouvirComando, type Comando, type ResultadoComando } from './services/comandos'
 import { descreverEFalar, obterUltimaDescricao, type OrigemPedido } from './services/fluxo'
 import { AJUDA, COMANDOS, NADA_PARA_REPETIR } from './services/mensagens'
@@ -44,22 +45,18 @@ function App() {
   const isListeningRef = useRef(false)
   const selectedImageRef = useRef<File | null>(null)
 
-  async function captureImageForAgent(): Promise<File> {
+  /**
+   * Foto pedida pelo agente. Usa a câmera da tela se ela já estiver ligada;
+   * senão, liga a câmera traseira só para esta foto (VIA-17 e VIA-18).
+   */
+  async function captureImageForAgent(signal?: AbortSignal): Promise<File> {
     const camera = cameraRef.current
 
-    if (!camera) {
-      throw new Error(
-        'O componente de câmera ainda não está disponível.',
-      )
+    if (camera?.isCameraActive()) {
+      return camera.capturePhoto()
     }
 
-    if (!camera.isCameraActive()) {
-      throw new Error(
-        'A câmera está desligada. Ative a câmera antes de solicitar uma análise visual.',
-      )
-    }
-
-    return camera.capturePhoto()
+    return captureStillImage(signal)
   }
 
   function handleImageReady(file: File | null) {
